@@ -65,23 +65,24 @@ enum PinImageSaveFormat: CaseIterable {
         return data as Data
     }
 
-    func write(_ image: NSImage, to url: URL) throws {
-        var proposedRect = CGRect(origin: .zero, size: image.size)
-        guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
-            throw PinboardShotError.imageEncodingFailed
-        }
+    func write(_ image: NSImage, to url: URL, pngData: Data? = nil) throws {
         let temporaryURL = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
-        guard let destination = CGImageDestinationCreateWithURL(
-            temporaryURL as CFURL,
-            contentType.identifier as CFString,
-            1,
-            nil
-        ) else { throw PinboardShotError.imageEncodingFailed }
-        let options = encodingOptions.map { $0 as CFDictionary }
-        CGImageDestinationAddImage(destination, cgImage, options)
-        guard CGImageDestinationFinalize(destination) else { throw PinboardShotError.imageEncodingFailed }
+        if self == .png, let pngData {
+            try pngData.write(to: temporaryURL)
+        } else {
+            guard let cgImage = image.cgImageForEncoding else { throw PinboardShotError.imageEncodingFailed }
+            guard let destination = CGImageDestinationCreateWithURL(
+                temporaryURL as CFURL,
+                contentType.identifier as CFString,
+                1,
+                nil
+            ) else { throw PinboardShotError.imageEncodingFailed }
+            let options = encodingOptions.map { $0 as CFDictionary }
+            CGImageDestinationAddImage(destination, cgImage, options)
+            guard CGImageDestinationFinalize(destination) else { throw PinboardShotError.imageEncodingFailed }
+        }
         if FileManager.default.fileExists(atPath: url.path) {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
         } else {
@@ -721,18 +722,16 @@ final class PinWindowManager: NSObject {
     }
 
     private func scaleTopmostPin(at anchor: CGPoint, by factor: CGFloat) {
-        let controllersByWindowNumber = Dictionary(
-            uniqueKeysWithValues: controllers.values.compactMap { controller in
-                controller.window.map { ($0.windowNumber, controller) }
-            }
-        )
+        var candidates: [Int: PinWindowController] = [:]
+        for controller in controllers.values {
+            guard let window = controller.window, window.isVisible, !window.ignoresMouseEvents,
+                  window.frame.contains(anchor) else { continue }
+            candidates[window.windowNumber] = controller
+        }
+        guard !candidates.isEmpty else { return }
+        // Only ask AppKit for stacking order when a pin can actually receive the gesture.
         let orderedWindowNumbers = NSWindow.windowNumbers(options: []) ?? []
-        guard let controller = orderedWindowNumbers.lazy
-            .compactMap({ controllersByWindowNumber[$0.intValue] })
-            .first(where: { controller in
-                guard let window = controller.window else { return false }
-                return window.isVisible && !window.ignoresMouseEvents && window.frame.contains(anchor)
-            }) else { return }
+        guard let controller = orderedWindowNumbers.lazy.compactMap({ candidates[$0.intValue] }).first else { return }
         controller.scale(by: factor, around: anchor)
     }
 
@@ -1004,6 +1003,7 @@ final class PinWindowController: NSWindowController, NSWindowDelegate {
             around: anchor ?? CGPoint(x: window.frame.midX, y: window.frame.midY),
             minimumSize: window.minSize
         )
+        guard frame != window.frame else { return }
         window.setFrame(frame, display: true)
         (window.contentView as? PinImageView)?.refreshPointerChromeForCurrentPointer()
         onStateChanged()

@@ -61,6 +61,8 @@ staged_archive="$feed_staging_dir/$archive_name"
   --versions "$build" \
   --download-url-prefix "https://github.com/agent-club/PinboardShot/releases/download/v${version}/" \
   "$feed_staging_dir"
+python3 scripts/update-appcast-requirements.py \
+  "$feed_staging_dir/appcast.xml" "$app_path/Contents/Info.plist"
 
 archive="$feed_dir/$archive_name"
 /bin/mv "$staged_archive" "$archive"

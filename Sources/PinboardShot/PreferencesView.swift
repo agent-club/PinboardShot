@@ -256,35 +256,23 @@ struct PreferencesView: View {
     }
 
     private var preferencesSidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L10n.text("settings.search.placeholder"), text: $settingsSearch)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel(L10n.text("settings.search.placeholder"))
+        VStack(alignment: .leading, spacing: 10) {
+            PreferencesSearchField(placeholder: L10n.text("settings.search.placeholder"), text: $settingsSearch)
+                .padding(.horizontal, 12)
                 .onSubmit {
                     guard !settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     if let section = PreferencesSection.allCases.first(where: { $0.matches(settingsSearch) }) {
                         select(section)
                     }
                 }
-                if !settingsSearch.isEmpty {
-                    Button {
-                        settingsSearch = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(L10n.text("settings.search.clear"))
-                }
-            }.padding(.horizontal, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(PreferencesSection.sidebarGroups.enumerated()), id: \.offset) { index, sections in
                         let matches = sections.filter { $0.matches(settingsSearch) }
                         if !matches.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 1) {
                                 Text(L10n.text("settings.group.\(index)"))
-                                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                                     .padding(.horizontal, 10).padding(.bottom, 3)
                                 ForEach(matches) { section in
                                     PreferencesSidebarButton(
@@ -302,14 +290,24 @@ struct PreferencesView: View {
                 }.padding(.horizontal, 8)
             }
             Label(L10n.text(appHealth.isReady ? "menu.ready" : "preferences.healthNeedsAttention"),
-                  systemImage: appHealth.isReady ? "checkmark.circle" : "exclamationmark.circle")
-                .font(.system(size: 10)).foregroundStyle(appHealth.isReady ? Color.secondary : Color.orange)
+                  systemImage: appHealth.isReady ? "checkmark.circle" : "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
                 .help(L10n.text(appHealth.isReady ? "menu.ready" : "preferences.healthNeedsAttention"))
-                .padding(.horizontal, 16).padding(.bottom, 12)
+                .padding(.vertical, 4).padding(.horizontal, 6)
+                .background(.black.opacity(appHealth.isReady ? 0 : 0.42), in: Capsule())
+                .padding(.horizontal, 7)
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                .background(CaptureLandscape())
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 10).padding(.bottom, 10)
         }
-        .padding(.top, 14).frame(width: 184)
+        .padding(.top, 14).frame(width: 188)
         .frame(maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .background {
+            Color(nsColor: .windowBackgroundColor)
+                .overlay(OrbitalPalette.blue.opacity(colorScheme == .dark ? 0.075 : 0.045))
+        }
     }
 
     private var preferencesContent: some View {
@@ -317,21 +315,21 @@ struct PreferencesView: View {
             if selectedSection != .history && selectedSection != .pins {
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: selectedSection.systemImage)
-                        .font(.system(size: 17, weight: .medium))
-                        .frame(width: 34, height: 34)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.07)))
-                        .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(OrbitalPalette.blue)
+                        .frame(width: 40, height: 40)
+                        .background(OrbitalPalette.blue.opacity(0.095), in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(selectedSection.title).font(.system(size: 18, weight: .semibold))
+                        Text(selectedSection.title).font(.system(size: 19, weight: .semibold))
                         Text(L10n.text("settings.description.\(selectedSection.rawValue)"))
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 12)
                     pageHeaderAction
                 }
-                .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 18)
-                .frame(maxWidth: selectedSection == .shortcuts ? 696 : 776, alignment: .leading)
+                .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 14)
+                .frame(maxWidth: 776, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
             selectedContent
@@ -342,14 +340,14 @@ struct PreferencesView: View {
             if selectedSection == .history || selectedSection == .pins {
                 Color(nsColor: .textBackgroundColor)
             } else {
-                colorScheme == .dark ? Color(white: 0.105) : Color(white: 0.955)
+                colorScheme == .dark ? Color(white: 0.115) : Color(red: 0.974, green: 0.976, blue: 0.988)
             }
         }
         .font(.system(size: 12))
         .toggleStyle(PreferencesRowToggleStyle())
         .labeledContentStyle(PreferencesFieldStyle())
         .controlSize(.small)
-        .tint(Color(nsColor: .labelColor))
+        .tint(OrbitalPalette.blue)
     }
 
     @ViewBuilder
@@ -417,7 +415,7 @@ struct PreferencesView: View {
     }
 
     private var shortcutsTab: some View {
-        PreferencesPage(maximumWidth: 640) {
+        PreferencesPage {
             PreferencesGroup(L10n.text("settings.shortcuts.actions"), spacing: 0) {
                 if shortcutStore.bindings.isEmpty {
                     PreferencesEmptyState(symbol: "keyboard", title: L10n.text("settings.shortcuts.empty"),
@@ -425,10 +423,10 @@ struct PreferencesView: View {
                 } else {
                     ForEach(shortcutStore.bindings) { binding in
                         HStack(spacing: 12) {
-                            Image(systemName: "command")
-                                .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                            Image(systemName: binding.action.captureSymbol)
+                                .font(.system(size: 14, weight: .medium)).foregroundStyle(OrbitalPalette.blue)
                                 .frame(width: 28, height: 28)
-                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                                .background(OrbitalPalette.blue.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(binding.action.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                             }
@@ -455,10 +453,10 @@ struct PreferencesView: View {
                                 .help(L10n.text("preferences.deleteShortcut"))
                         }
                         .padding(.vertical, 8)
-                        if binding.id != shortcutStore.bindings.last?.id { Divider() }
+                        if binding.id != shortcutStore.bindings.last?.id { Divider().padding(.leading, 40) }
                     }
                 }
-                Divider().padding(.top, 6).padding(.bottom, 12)
+                Divider().padding(.top, 6).padding(.bottom, 12).opacity(0.6)
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary).padding(.top, 2)
                     Text(L10n.text("preferences.shortcutHelp"))
@@ -496,10 +494,12 @@ struct PreferencesView: View {
                 Text(message).font(.system(size: 11)).foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             }
+            let items = filteredHistoryItems
+            let selection = items.first { $0.id == selectedHistoryID } ?? items.first
             HStack(spacing: 0) {
-                historyList
+                historyList(items, selectedID: selection?.id)
                 Divider()
-                historyPreview
+                historyPreview(selection)
             }
         }
         .sheet(item: $historyManagementPane) { pane in
@@ -510,10 +510,10 @@ struct PreferencesView: View {
         }
     }
 
-    private var historyList: some View {
+    private func historyList(_ items: [HistoryItem], selectedID: UUID?) -> some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(PreferencesSection.history.title).font(.system(size: 16, weight: .semibold))
+                Text(PreferencesSection.history.title).font(.system(size: 18, weight: .semibold))
                 Picker("", selection: $historyKeptOnly) {
                     Text(L10n.text("history.cleanupAll")).tag(false)
                     Text(L10n.text("settings.history.starred")).tag(true)
@@ -524,8 +524,8 @@ struct PreferencesView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(filteredHistoryItems) { item in
-                            historyListRow(item).id(item.id)
+                        ForEach(items) { item in
+                            historyListRow(item, isSelected: selectedID == item.id).id(item.id)
                         }
                     }.padding(.horizontal, 6)
                 }
@@ -535,7 +535,7 @@ struct PreferencesView: View {
             }
             Divider()
             HStack(spacing: 6) {
-                Text(L10n.text("settings.history.results", filteredHistoryItems.count))
+                Text(L10n.text("settings.history.results", items.count))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 Spacer(minLength: 2)
                 Menu {
@@ -558,14 +558,14 @@ struct PreferencesView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
         .focusable().focusEffectDisabled().focused($historyListFocused)
         .onMoveCommand { direction in
-            guard direction == .up || direction == .down, !filteredHistoryItems.isEmpty else { return }
-            let index = filteredHistoryItems.firstIndex { $0.id == selectedHistoryItem?.id } ?? 0
-            let next = min(max(0, index + (direction == .down ? 1 : -1)), filteredHistoryItems.count - 1)
-            selectedHistoryID = filteredHistoryItems[next].id
+            guard direction == .up || direction == .down, !items.isEmpty else { return }
+            let index = items.firstIndex { $0.id == selectedHistoryID } ?? 0
+            let next = min(max(0, index + (direction == .down ? 1 : -1)), items.count - 1)
+            selectedHistoryID = items[next].id
         }
     }
 
-    private func historyListRow(_ item: HistoryItem) -> some View {
+    private func historyListRow(_ item: HistoryItem, isSelected: Bool) -> some View {
         HStack(spacing: 5) {
             Button {
                 selectedHistoryID = item.id
@@ -574,7 +574,7 @@ struct PreferencesView: View {
                 HStack(spacing: 9) {
                     HistoryThumbnailView(historyStore: historyStore, item: item)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.createdAt, style: .date).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                        Text(item.createdAt, style: .date).font(.system(size: 12, weight: .medium)).lineLimit(1)
                         Text(item.createdAt, style: .time).font(.system(size: 10)).foregroundStyle(.secondary)
                         Text("\(item.pixelWidth) × \(item.pixelHeight)")
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
@@ -583,24 +583,24 @@ struct PreferencesView: View {
             }.buttonStyle(.plain)
             Button { setHistoryItemKept(item, kept: !item.isKept) } label: {
                 Image(systemName: item.isKept ? "star.fill" : "star")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(item.isKept ? Color.orange : .secondary)
                     .frame(width: 22, height: 28)
             }.buttonStyle(.plain)
                 .help(L10n.text(item.isKept ? "history.unkeep" : "history.keep"))
                 .accessibilityLabel(L10n.text(item.isKept ? "history.unkeep" : "history.keep"))
         }
-        .padding(.horizontal, 7).frame(height: 60)
-        .background(selectedHistoryItem?.id == item.id ? Color.primary.opacity(0.065) : .clear,
-                    in: RoundedRectangle(cornerRadius: 5))
+        .padding(.horizontal, 9).frame(height: 64)
+        .background(isSelected ? OrbitalPalette.blue.opacity(0.11) : .clear,
+                    in: RoundedRectangle(cornerRadius: 9))
         .overlay(alignment: .leading) {
-            if selectedHistoryItem?.id == item.id {
-                RoundedRectangle(cornerRadius: 1).fill(Color.primary.opacity(0.55)).frame(width: 2, height: 34)
+            if isSelected {
+                Capsule().fill(OrbitalPalette.blue).frame(width: 3, height: 30).allowsHitTesting(false)
             }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 5).strokeBorder(
-                selectedHistoryItem?.id == item.id && historyListFocused
-                    ? Color.primary.opacity(0.22) : .clear,
+            RoundedRectangle(cornerRadius: 9).strokeBorder(
+                isSelected && historyListFocused
+                    ? OrbitalPalette.blue.opacity(0.6) : .clear,
                 lineWidth: 1
             )
             .allowsHitTesting(false)
@@ -608,12 +608,8 @@ struct PreferencesView: View {
         .contextMenu { historyActions(item) }
     }
 
-    private var selectedHistoryItem: HistoryItem? {
-        filteredHistoryItems.first { $0.id == selectedHistoryID } ?? filteredHistoryItems.first
-    }
-
     @ViewBuilder
-    private var historyPreview: some View {
+    private func historyPreview(_ selectedHistoryItem: HistoryItem?) -> some View {
         if let item = selectedHistoryItem {
             VStack(spacing: 0) {
                 HStack {
@@ -640,7 +636,7 @@ struct PreferencesView: View {
                     .id(item.id).padding(26)
                     .onTapGesture(count: 2) { selectedHistoryItemForDetail = item }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .underPageBackgroundColor).opacity(0.45))
+                    .background(PreviewBoard())
                 Divider()
                 HStack(spacing: 8) {
                     Button { onPinHistoryItem(item) } label: {
@@ -836,7 +832,7 @@ struct PreferencesView: View {
         .frame(width: 680, height: 510)
         .font(.system(size: 12)).controlSize(.small)
         .toggleStyle(PreferencesRowToggleStyle()).labeledContentStyle(PreferencesFieldStyle())
-        .tint(Color(nsColor: .labelColor))
+        .tint(OrbitalPalette.blue)
         .onAppear {
             loadHistoryPrivacyApplications()
             loadHistoryStorageMetrics()
@@ -932,7 +928,7 @@ struct PreferencesView: View {
                         Label(L10n.text("pinWorkspace.save"), systemImage: "plus")
                     }.buttonStyle(.borderedProminent)
                 }
-            }.padding(.horizontal, 24).frame(height: 62)
+            }.padding(.horizontal, 28).frame(maxWidth: 776).frame(height: 62)
             PreferencesPanePicker(selection: $workspacePane, titles: [
                 L10n.text("pinWorkspace.savedSection"), L10n.text("tray.section.magneticDesktop"),
                 L10n.text("preferences.pinOperations")])
@@ -948,10 +944,12 @@ struct PreferencesView: View {
                     }
                 }
             } else {
+                let workspaces = filteredPinWorkspaceStoreItems
+                let selection = workspaces.first { $0.id == selectedWorkspaceID } ?? workspaces.first
                 HStack(spacing: 0) {
-                    workspaceList
+                    workspaceList(workspaces, selectedID: selection?.id)
                     Divider()
-                    workspacePreview
+                    workspacePreview(selection)
                 }.padding(.top, 12)
             }
             if let pinWorkspaceStatusMessage {
@@ -1015,11 +1013,7 @@ struct PreferencesView: View {
         if !pinWorkspaceStatusIsError { isSavingWorkspace = false }
     }
 
-    private var selectedWorkspace: PinWorkspaceSummary? {
-        filteredPinWorkspaceStoreItems.first { $0.id == selectedWorkspaceID } ?? filteredPinWorkspaceStoreItems.first
-    }
-
-    private var workspaceList: some View {
+    private func workspaceList(_ workspaces: [PinWorkspaceSummary], selectedID: UUID?) -> some View {
         VStack(spacing: 12) {
             PreferencesSearchField(placeholder: L10n.text("preferences.search"), text: $pinWorkspaceSearch)
                 .padding(.horizontal, 12)
@@ -1034,10 +1028,11 @@ struct PreferencesView: View {
             }.padding(.horizontal, 12)
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(filteredPinWorkspaceStoreItems) { workspace in
+                    ForEach(workspaces) { workspace in
                         Button { selectedWorkspaceID = workspace.id } label: {
                             HStack(spacing: 9) {
-                                Image(systemName: "rectangle.stack").font(.system(size: 17)).foregroundStyle(.secondary)
+                                Image(systemName: "rectangle.stack").font(.system(size: 17))
+                                    .foregroundStyle(selectedID == workspace.id ? OrbitalPalette.blue : .secondary)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(workspace.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
                                     Text(L10n.text("pinWorkspace.itemSummary", workspace.pinCount,
@@ -1046,8 +1041,8 @@ struct PreferencesView: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.padding(10).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
                                 .contentShape(Rectangle())
-                                .background(selectedWorkspace?.id == workspace.id ? Color.primary.opacity(0.065) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 5))
+                                .background(selectedID == workspace.id ? OrbitalPalette.blue.opacity(0.11) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 9))
                         }.buttonStyle(.plain).contextMenu { workspaceActions(workspace) }
                     }
                 }.padding(.horizontal, 6)
@@ -1061,7 +1056,7 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder
-    private var workspacePreview: some View {
+    private func workspacePreview(_ selectedWorkspace: PinWorkspaceSummary?) -> some View {
         if let workspace = selectedWorkspace {
             VStack(spacing: 0) {
                 HStack {
@@ -1079,7 +1074,7 @@ struct PreferencesView: View {
                 Divider()
                 PreferencesWorkspacePreview(store: pinWorkspaceStore, workspace: workspace).id(workspace)
                     .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .underPageBackgroundColor).opacity(0.45))
+                    .background(PreviewBoard())
                 Divider()
                 HStack {
                     Button(L10n.text("pinWorkspace.restore")) { restorePinWorkspace(workspace) }
@@ -1152,12 +1147,20 @@ struct PreferencesView: View {
 
     private var filteredHistoryItems: [HistoryItem] {
         let query = historySearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        return historyStore.items.filter { item in
-            (!historyKeptOnly || item.isKept) && (query.isEmpty || HistorySearchMatcher.matches(
-                item,
-                query: query,
-                displayName: historyApplicationName(for: item.sourceApplicationBundleIdentifier)
-            ))
+        let items = historyStore.items
+        if query.isEmpty && !historyKeptOnly { return items }
+        // Resolve each source app at most once per search, without caching stale app names across searches.
+        var names: [String: String] = [:]
+        return items.filter { item in
+            guard !historyKeptOnly || item.isKept else { return false }
+            if query.isEmpty { return true }
+            let displayName = item.sourceApplicationBundleIdentifier.map { identifier in
+                if let name = names[identifier] { return name }
+                let name = historyApplicationName(for: identifier)
+                names[identifier] = name
+                return name
+            }
+            return HistorySearchMatcher.matches(item, query: query, displayName: displayName)
         }
     }
 
@@ -1632,12 +1635,12 @@ struct PreferencesView: View {
                 Text(title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                 Spacer(minLength: 4)
                 Image(systemName: ocrProviderID == id ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(ocrProviderID == id ? Color.primary : Color.secondary.opacity(0.5))
+                    .foregroundStyle(ocrProviderID == id ? OrbitalPalette.blue : Color.secondary.opacity(0.5))
             }.padding(14).frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                .background(ocrProviderID == id ? Color.primary.opacity(0.035) : Color.clear,
+                .background(ocrProviderID == id ? OrbitalPalette.blue.opacity(0.035) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(
-                    ocrProviderID == id ? Color.primary.opacity(0.5) : Color.primary.opacity(0.12)))
+                    ocrProviderID == id ? OrbitalPalette.blue.opacity(0.5) : Color.primary.opacity(0.12)))
                 .contentShape(RoundedRectangle(cornerRadius: 7))
         }.buttonStyle(.plain).accessibilityAddTraits(ocrProviderID == id ? [.isSelected] : [])
     }
@@ -1727,21 +1730,19 @@ struct PreferencesView: View {
             PreferencesPage {
                 if selectedSection == .general {
                     PreferencesGroup(L10n.text("settings.general.basic")) {
-                        HStack {
-                            Text(L10n.text("preferences.appearance.mode"))
-                            Spacer(minLength: 12)
-                            Picker(L10n.text("preferences.appearance.mode"), selection: $appAppearance) {
-                                ForEach(AppAppearance.allCases) { appearance in
-                                    Text(appearance.title).tag(appearance)
-                                }
+                        HStack(spacing: 24) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(L10n.text("preferences.appearance.mode"))
+                                Text(L10n.text("preferences.appearance.help"))
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .labelsHidden().pickerStyle(.menu).fixedSize()
-                            .onChange(of: appAppearance) { _, appearance in appearance.apply() }
+                            Spacer(minLength: 0)
+                            AppearanceChoices(selection: $appAppearance)
+                                .onChange(of: appAppearance) { _, appearance in appearance.apply() }
                         }
-                        .frame(minHeight: 36)
-                        .overlay(alignment: .bottom) { Divider().opacity(0.45) }
-                        Text(L10n.text("preferences.appearance.help"))
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                        Divider().opacity(0.55)
 
                         HStack {
                             Text(L10n.text("preferences.language"))
@@ -2333,6 +2334,74 @@ struct PreferencesView: View {
     }
 }
 
+private struct AppearanceChoices: View {
+    @Binding var selection: AppAppearance
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(AppAppearance.allCases) { appearance in
+                let selected = selection == appearance
+                Button {
+                    selection = appearance
+                } label: {
+                    VStack(spacing: 5) {
+                        preview(appearance)
+                            .frame(width: 90, height: 50)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .padding(3)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(selected ? OrbitalPalette.blue : .clear, lineWidth: 2)
+                            }
+                        Text(appearance.title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .clickCursor()
+                .buttonStyle(.plain)
+                .accessibilityLabel(appearance.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.text("preferences.appearance.mode"))
+    }
+
+    private func preview(_ appearance: AppAppearance) -> some View {
+        let light = Color(white: 0.99)
+        let dark = Color(white: 0.17)
+        return ZStack(alignment: .bottom) {
+            LinearGradient(colors: [.indigo, .purple.opacity(0.65), .orange.opacity(0.68)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            HStack(spacing: 0) {
+                (appearance == .dark ? dark : light)
+                (appearance == .light ? light : dark)
+            }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 2) {
+                    ForEach([Color.red, .orange, .green], id: \.self) { color in
+                        Circle().fill(color).frame(width: 4, height: 4)
+                    }
+                }.padding(5)
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 0) {
+                    Color.indigo.opacity(0.18).frame(width: 19)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Capsule().fill(Color.indigo.opacity(0.75)).frame(width: 22, height: 3)
+                        Capsule().fill(Color.gray.opacity(0.4)).frame(height: 3)
+                    }.padding(6)
+                }.frame(height: 23)
+            }
+            .frame(width: 68, height: 36)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+            .padding(.bottom, 6)
+        }
+    }
+}
+
 private struct PreferencesRowToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 16) {
@@ -2361,16 +2430,16 @@ private struct PreferencesPage<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) { content }
+            VStack(alignment: .leading, spacing: 16) { content }
                 .frame(maxWidth: maximumWidth, alignment: .leading)
-                .padding(.horizontal, 28).padding(.top, 8).padding(.bottom, 24)
+                .padding(.horizontal, 28).padding(.top, 12).padding(.bottom, 24)
                 .frame(maxWidth: .infinity)
         }
         .textFieldStyle(.roundedBorder)
     }
 }
 
-private struct PreferencesGroup<Content: View>: View {
+struct PreferencesGroup<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     var title: String?
     var spacing: CGFloat
@@ -2381,17 +2450,20 @@ private struct PreferencesGroup<Content: View>: View {
         self.content = content()
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             if let title {
-                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
             }
             VStack(alignment: .leading, spacing: spacing) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .background(colorScheme == .dark ? Color(white: 0.16) : Color(nsColor: .controlBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.12 : 0.04), radius: 5, y: 2)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(colorScheme == .dark ? Color(white: 0.16) : Color.white,
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.7)
+                        .allowsHitTesting(false)
+                }
         }
     }
 }
@@ -2407,7 +2479,7 @@ private struct PreferencesPanePicker: View {
                         .foregroundStyle(selection == index ? Color.primary : Color.secondary)
                         .padding(.vertical, 11)
                         .overlay(alignment: .bottom) {
-                            if selection == index { Rectangle().fill(Color.primary.opacity(0.7)).frame(height: 2) }
+                            if selection == index { Capsule().fill(OrbitalPalette.blue).frame(height: 2) }
                         }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(selection == index ? [.isSelected] : [])
@@ -2426,10 +2498,12 @@ private struct PreferencesPanePicker: View {
 private struct PreferencesSearchField: View {
     let placeholder: String
     @Binding var text: String
+    @FocusState private var isFocused: Bool
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.system(size: 10))
-            TextField(placeholder, text: $text).textFieldStyle(.plain).font(.system(size: 11))
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.system(size: 12))
+            TextField(placeholder, text: $text).textFieldStyle(.plain).font(.system(size: 12))
+                .focused($isFocused)
                 .accessibilityLabel(placeholder)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -2437,9 +2511,13 @@ private struct PreferencesSearchField: View {
                     .accessibilityLabel(L10n.text("settings.search.clear"))
             }
         }
-        .padding(.horizontal, 8).frame(height: 28)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.12)))
+        .padding(.horizontal, 9).frame(height: 30)
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(isFocused ? OrbitalPalette.blue : Color.primary.opacity(0.11), lineWidth: isFocused ? 1.5 : 0.7)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -2449,8 +2527,15 @@ private struct PreferencesEmptyState: View {
     let message: String
     var body: some View {
         VStack(spacing: 9) {
-            Image(systemName: symbol).font(.system(size: 26, weight: .light)).foregroundStyle(.tertiary)
-                .padding(.bottom, 4)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(OrbitalPalette.blue.opacity(0.14)).rotationEffect(.degrees(-12))
+                Image(systemName: symbol).font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(OrbitalPalette.blue)
+                    .frame(width: 62, height: 48)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .shadow(color: .black.opacity(0.09), radius: 5, y: 3)
+            }.frame(width: 62, height: 48).padding(.bottom, 8).accessibilityHidden(true)
             Text(title).font(.system(size: 13, weight: .medium))
             Text(message).font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .frame(maxWidth: 280)
@@ -2477,8 +2562,27 @@ private struct HistoryThumbnailView: View {
         .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(0.09)))
         .task(id: item.id) {
             thumbnail = nil
-            thumbnail = await historyStore.thumbnail(for: item)
+            let image = await historyStore.thumbnail(for: item)
+            guard !Task.isCancelled else { return }
+            thumbnail = image
         }
+    }
+}
+
+private struct PreviewBoard: View {
+    var body: some View {
+        Canvas { context, size in
+            var dots = Path()
+            for x in stride(from: 8, to: size.width, by: 16) {
+                for y in stride(from: 8, to: size.height, by: 16) {
+                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.5, height: 1.5))
+                }
+            }
+            context.fill(dots, with: .color(.primary.opacity(0.105)))
+        }
+        .background(OrbitalPalette.blue.opacity(0.045))
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 
@@ -2492,7 +2596,9 @@ private struct HistoryPreviewImage: View {
         ZStack {
             if let preview {
                 Image(nsImage: preview).resizable().scaledToFit()
-                    .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                    .padding(5)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                     .accessibilityLabel(L10n.text("history.dimension", item.pixelWidth, item.pixelHeight))
             } else if loaded {
                 Text(L10n.text("history.imageMissing")).font(.system(size: 12)).foregroundStyle(.secondary)
@@ -2683,20 +2789,19 @@ private struct PreferencesSidebarButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: section.systemImage).font(.system(size: 14, weight: .regular))
+                Image(systemName: section.systemImage)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? OrbitalPalette.blue : Color.secondary)
                     .frame(width: 20, height: 20)
-                Text(section.title).font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                Text(section.title).font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .foregroundStyle(isSelected ? Color(nsColor: .textBackgroundColor) : Color.secondary)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 6).fill(
-                    isSelected ? Color(nsColor: .labelColor) : Color.primary.opacity(isHovering ? 0.05 : 0))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .background(isSelected ? OrbitalPalette.blue.opacity(0.14) : Color.primary.opacity(isHovering ? 0.055 : 0),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
         }.clickCursor().buttonStyle(.plain)
             .help(section.title).accessibilityLabel(section.title)
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])

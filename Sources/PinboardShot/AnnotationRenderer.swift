@@ -7,7 +7,18 @@ enum AnnotationRenderer {
     // CIContext is reusable across threads; filters remain local to each render.
     private static let pixelationContext = CIContext(options: [.cacheIntermediates: false])
 
-    static func render(image: CGImage, strokes: [AnnotationStroke]) throws -> CGImage {
+    struct Pixelation {
+        fileprivate let source: CGImage
+        let bitmap: CGImage
+
+        init?(source: CGImage) {
+            guard let bitmap = makePixelated(source) else { return nil }
+            self.source = source
+            self.bitmap = bitmap
+        }
+    }
+
+    static func render(image: CGImage, strokes: [AnnotationStroke], pixelation: Pixelation? = nil) throws -> CGImage {
         guard !strokes.isEmpty else { return image }
         guard let context = CGContext(
             data: nil,
@@ -21,10 +32,24 @@ enum AnnotationRenderer {
 
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         context.draw(image, in: bounds)
-        // Other tools never sample the mosaic bitmap; avoid processing the full image for them.
-        let pixelated = strokes.contains { $0.tool == .mosaic } ? makePixelated(image) : nil
-        for stroke in strokes {
+        let pixelated: CGImage?
+        if strokes.contains(where: { $0.tool == .mosaic }) {
+            // Never reuse pixels after a crop, rotation or a same-sized source replacement.
+            if let pixelation, pixelation.source === image {
+                pixelated = pixelation.bitmap
+            } else {
+                guard let mosaic = makePixelated(image) else { throw PinboardShotError.imageEncodingFailed }
+                pixelated = mosaic
+            }
+        } else {
+            pixelated = nil
+        }
+        for stroke in strokes where stroke.tool != .redaction {
             draw(stroke, in: context, bounds: bounds, pixelated: pixelated)
+        }
+        // Mosaic strokes sample the source. Paint opaque masks last so no later stroke can restore it.
+        for stroke in strokes where stroke.tool == .redaction {
+            draw(stroke, in: context, bounds: bounds, pixelated: nil)
         }
         guard let output = context.makeImage() else { throw PinboardShotError.imageEncodingFailed }
         return output
@@ -71,9 +96,8 @@ enum AnnotationRenderer {
                 context.setStrokeColor(stroke.color.cgColor)
                 context.strokeEllipse(in: rect)
             } else if stroke.tool == .redaction {
-                guard let pixelated else { break }
-                context.clip(to: rect)
-                context.draw(pixelated, in: bounds)
+                context.setFillColor(gray: 0, alpha: 1)
+                context.fill(rect.integral)
             } else {
                 context.setStrokeColor(stroke.color.cgColor)
                 context.stroke(rect)
@@ -202,7 +226,7 @@ enum AnnotationRenderer {
         CTLineDraw(line, context)
     }
 
-    static func makePixelated(_ image: CGImage) -> CGImage? {
+    private static func makePixelated(_ image: CGImage) -> CGImage? {
         let filter = CIFilter.pixellate()
         filter.inputImage = CIImage(cgImage: image)
         filter.scale = 14

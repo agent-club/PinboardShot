@@ -19,8 +19,17 @@ extension NSImage {
         return (image.width, image.height)
     }
 
+    var pngData: Data? { cgImageForEncoding?.pngData }
+    var mappedPNGData: Data? { cgImageForEncoding?.mappedPNGData }
+
+    var cgImageForEncoding: CGImage? {
+        var proposedRect = CGRect(origin: .zero, size: size)
+        return cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
+    }
+}
+
+extension CGImage {
     var pngData: Data? {
-        guard let image = cgImageForEncoding else { return nil }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             data,
@@ -28,13 +37,12 @@ extension NSImage {
             1,
             nil
         ) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, self, nil)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }
 
     var mappedPNGData: Data? {
-        guard let image = cgImageForEncoding else { return nil }
         var template = Array((NSTemporaryDirectory() + "PinboardShot-scroll-png.XXXXXX").utf8CString)
         let descriptor = template.withUnsafeMutableBufferPointer { buffer in
             mkstemp(buffer.baseAddress!)
@@ -50,15 +58,10 @@ extension NSImage {
             1,
             nil
         ) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, self, nil)
         guard CGImageDestinationFinalize(destination) else { return nil }
         // Mapping keeps the encoded document out of the heap after the temporary
         // path is unlinked; the returned Data retains the mapping until released.
         return try? Data(contentsOf: url, options: .alwaysMapped)
-    }
-
-    private var cgImageForEncoding: CGImage? {
-        var proposedRect = CGRect(origin: .zero, size: size)
-        return cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
     }
 }

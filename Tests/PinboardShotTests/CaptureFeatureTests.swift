@@ -47,6 +47,32 @@ private final class DraftFileManager: FileManager {
 @Suite("Capture feature documents", .serialized)
 @MainActor
 struct CaptureFeatureDocumentTests {
+    @Test("Smart redaction covers the selected pixels in exports and flattened drafts")
+    func redactionPixels() throws {
+        let source = try featureImage()
+        let canvas = AnnotationCanvasView(sourceImage: source, logicalSize: CGSize(width: 48, height: 60))
+        canvas.addRedactionRegions([CGRect(x: 0.251, y: 0.601, width: 0.248, height: 0.198)])
+        let output = try #require(canvas.renderedImage()?.cgImageValue)
+        let draft = try canvas.editableDraft()
+        #expect(draft.redactionWasFlattened && draft.strokes.isEmpty)
+        let mosaic = AnnotationStroke(tool: .mosaic, points: [CGPoint(x: 0, y: 0.7), CGPoint(x: 1, y: 0.7)],
+                                      color: AnnotationColor(.red), width: 0.1)
+        let mixed = try AnnotationRenderer.render(image: source, strokes: canvas.strokes + [mosaic])
+        // Vision rectangles use a bottom-left origin. Bitmap rows are measured from the top.
+        for image in [output, try draft.sourceImage(), mixed] {
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            func pixel(_ x: Int, _ y: Int) -> [UInt] {
+                var components = [UInt](repeating: 0, count: 4)
+                bitmap.getPixel(&components, atX: x, y: y)
+                return components
+            }
+            #expect(pixel(36, 36) == [0, 0, 0, 255])
+            #expect(pixel(24, 24) == [0, 0, 0, 255])
+            #expect(pixel(47, 47) == [0, 0, 0, 255])
+            #expect(pixel(36, 84) == [84, 76, 178, 255])
+        }
+    }
+
     @Test("Editable drafts round trip independent strokes and logical dimensions")
     func draftRoundTrip() throws {
         let source = try featureImage()
@@ -75,6 +101,21 @@ struct CaptureFeatureDocumentTests {
         #expect(draft.sourcePNG == NSBitmapImageRep(cgImage: expected).representation(using: .png, properties: [:]))
         #expect(draft.sourcePNG != NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]))
         #expect(!String(decoding: try JSONEncoder().encode(draft), as: UTF8.self).contains("synthetic-secret"))
+    }
+
+    @Test("Mosaic previews match exports and cannot leak pixels into another image of the same size")
+    func mosaicPreviewIsolation() throws {
+        let source = try featureImage()
+        let other = try #require(featureImage(height: 140).cropping(to: CGRect(x: 0, y: 20, width: 96, height: 120)))
+        let preview = try #require(AnnotationRenderer.Pixelation(source: source))
+        let mask = AnnotationStroke(tool: .mosaic, points: [CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)],
+                                    color: AnnotationColor(.black), width: 0.5)
+        for image in [source, other] {
+            let expected = try AnnotationRenderer.render(image: image, strokes: [mask])
+            let actual = try AnnotationRenderer.render(image: image, strokes: [mask], pixelation: preview)
+            let expectedPNG = try #require(expected.pngData)
+            #expect(actual.pngData == expectedPNG)
+        }
     }
 
     @Test("Corrupt drafts reject unbounded and non-finite geometry")

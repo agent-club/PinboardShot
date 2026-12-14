@@ -40,6 +40,14 @@ struct PerformanceBenchmarks {
                         try measure(name, iterations: iterations, body: body)
                     }
                 }
+                let reuseName = "annotation.mosaic.reuse.\(label)"
+                if selected == nil || selected == reuseName {
+                    let preview = try #require(AnnotationRenderer.Pixelation(source: cgImage))
+                    try measure(reuseName, iterations: iterations) {
+                        let rendered = try AnnotationRenderer.render(image: cgImage, strokes: [mosaic], pixelation: preview)
+                        #expect(rendered.width == width)
+                    }
+                }
                 let detectionName = "watermark.present.\(label)"
                 if selected == nil || selected == detectionName {
                     let marked = try InvisibleWatermarkCodec.embed(id: id, in: image)

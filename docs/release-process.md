@@ -53,6 +53,14 @@ This process publishes public release assets only. Do not upload credentials, lo
 
 ## Build Assets
 
+Starting with 1.0.0, the app includes a native compatibility launcher that can start on
+macOS 11 and later to explain the macOS 14 requirement and open Software Update.
+This does not add application support for macOS 11–13. `LSMinimumSystemVersion`
+describes the launcher; `PinboardShotMinimumSystemVersion` describes the full app.
+The Swift application remains a macOS 14 dynamic library, loaded only after the
+version check. `prepare-update.sh` preserves the functional minimum in appcast
+metadata, so automatic updates continue to require macOS 14.
+
 Set up the pinned DMG layout tools once (or after `requirements-dmg.txt` changes):
 
 ```bash

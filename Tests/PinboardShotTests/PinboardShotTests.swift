@@ -510,6 +510,13 @@ func historyThumbnailLoadsDownsampledImage() async throws {
 
     #expect(thumbnail.size.width <= 180)
     #expect(thumbnail.size.height <= 180)
+    let cached = await historyStore.thumbnail(for: item, maxPixelSize: 180)
+    #expect(cached === thumbnail)
+    let cancelled = Task { @MainActor in await historyStore.thumbnail(for: item) }
+    cancelled.cancel()
+    #expect(await cancelled.value == nil)
+    try historyStore.delete(item)
+    #expect(await historyStore.thumbnail(for: item) == nil)
 }
 
 @Test("历史设置采用隐私友好的默认值并校验范围")
@@ -2747,6 +2754,24 @@ func mosaicPreviewUpdatesBeforeMouseUp() {
 
     #expect(canvas.strokes.isEmpty)
     #expect(previewPNG != originalPNG)
+
+    canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: CGPoint(x: 56, y: 32), timestamp: 1.2))
+    canvas.addRedactionRegions([CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)])
+    canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: CGPoint(x: 8, y: 32), timestamp: 2))
+    canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: CGPoint(x: 56, y: 32), timestamp: 2.1))
+    func centerPixel() -> [UInt] {
+        canvas.cacheDisplay(in: canvas.bounds, to: during)
+        var components = [UInt](repeating: 0, count: 4)
+        during.getPixel(&components, atX: during.pixelsWide / 2, y: during.pixelsHigh / 2)
+        return components
+    }
+    #expect(centerPixel() == [0, 0, 0, 255])
+    canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: CGPoint(x: 56, y: 32), timestamp: 2.2))
+    canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: CGPoint(x: 32, y: 8), timestamp: 3))
+    canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: CGPoint(x: 32, y: 56), timestamp: 3.1))
+    #expect(centerPixel() == [0, 0, 0, 255])
+    canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: CGPoint(x: 32, y: 56), timestamp: 3.2))
+    #expect(canvas.strokes.filter { $0.tool == .mosaic }.count == 2)
 }
 
 @Test("高亮选区重绘不透明冻结快照而不是挖透明洞")
@@ -3242,6 +3267,11 @@ func pinnedImageSaveFormatMappingAndEncoding() throws {
         solidImage(size: CGSize(width: 4, height: 3), color: .systemRed), to: url
     )
     #expect(NSBitmapImageRep(data: try Data(contentsOf: url))?.pixelsWide == 4)
+    let png = try #require(image.pngData)
+    try PinImageSaveFormat.png.write(image, to: url, pngData: png)
+    #expect(try Data(contentsOf: url) == png)
+    try PinImageSaveFormat.jpeg.write(image, to: url, pngData: png)
+    #expect(try Data(contentsOf: url).starts(with: [0xff, 0xd8]))
 }
 
 @Test("开机自启系统状态映射完整")
@@ -3632,7 +3662,7 @@ func invisibleWatermarkSettingsDefaults() {
 
 @Test("截图发布后改用压缩 PNG 承载并保留逻辑尺寸")
 @MainActor
-func preparedCaptureUsesCompressedImageBacking() throws {
+func preparedCaptureUsesCompressedImageBacking() async throws {
     let suiteName = "PinboardShotCompressedCaptureTests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     let directory = FileManager.default.temporaryDirectory
@@ -3655,11 +3685,15 @@ func preparedCaptureUsesCompressedImageBacking() throws {
     #expect(capture.image.pixelDimensions?.width == 80)
     #expect(capture.image.pixelDimensions?.height == 48)
     #expect(!capture.pngData.isEmpty)
+    let background = try await service.prepareCaptureForExport(source)
+    #expect(background.pngData == capture.pngData)
+    #expect(background.image.size == source.size)
+    #expect(store.records.isEmpty)
 }
 
-@Test("长截图后台编码仍保留隐形水印")
+@Test("普通和长截图后台编码仍保留隐形水印", arguments: [false, true])
 @MainActor
-func scrollingCapturePreparationPreservesWatermark() async throws {
+func scrollingCapturePreparationPreservesWatermark(scrolling: Bool) async throws {
     let suiteName = "PinboardShotScrollWatermarkTests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     let directory = FileManager.default.temporaryDirectory
@@ -3674,8 +3708,10 @@ func scrollingCapturePreparationPreservesWatermark() async throws {
         signingKeyData: Data(repeating: 7, count: 32)
     )
     let service = InvisibleWatermarkService(store: store, defaults: defaults)
-    let capture = try await service.prepareScrollingCapture(watermarkTestImage(width: 960, height: 600))
-    guard case .verified(_, exactImage: true) = service.detect(in: capture.pngData) else {
+    let capture = try await service.prepareCaptureForExport(
+        watermarkTestImage(width: 960, height: 600), scrolling: scrolling
+    )
+    guard case .verified(_, exactImage: true) = await service.detect(in: capture.pngData) else {
         Issue.record("Background encoding lost the watermark or its signed record")
         return
     }
@@ -3685,6 +3721,7 @@ func scrollingCapturePreparationPreservesWatermark() async throws {
 func invisibleWatermarkRoundTrip() throws {
     let id = UUID()
     let source = watermarkTestImage(width: 960, height: 600)
+    #expect(try InvisibleWatermarkCodec.detect(in: source) == nil)
     let marked = try InvisibleWatermarkCodec.embed(id: id, in: source)
     #expect(try InvisibleWatermarkCodec.detect(in: marked) == id)
 
@@ -3701,6 +3738,9 @@ func invisibleWatermarkRoundTrip() throws {
     let croppedCG = try #require(markedCG.cropping(to: CGRect(x: 48, y: 30, width: 864, height: 540)))
     let cropped = NSImage(cgImage: croppedCG, size: CGSize(width: 864, height: 540))
     #expect(try InvisibleWatermarkCodec.detect(in: cropped) == id)
+
+    let vertical = try #require(markedCG.cropping(to: CGRect(x: 0, y: 30, width: 960, height: 540)))
+    #expect(try InvisibleWatermarkCodec.detect(in: NSImage(cgImage: vertical, size: .zero)) == id)
 }
 
 @Test("隐形水印记录使用本地密钥签名并检测篡改")
