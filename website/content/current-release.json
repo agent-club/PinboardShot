@@ -1,45 +1,45 @@
 {
-  "version": "0.17.0",
-  "build": "55",
-  "date": "2026.10.26",
-  "releaseUrl": "https://github.com/agent-club/PinboardShot/releases/tag/v0.17.0",
+  "version": "1.0.0",
+  "build": "57",
+  "date": "2026.12.15",
+  "releaseUrl": "https://github.com/agent-club/PinboardShot/releases/tag/v1.0.0",
   "downloads": {
     "dmg": {
-      "name": "PinboardShot-0.17.0-55.dmg",
-      "url": "https://github.com/agent-club/PinboardShot/releases/download/v0.17.0/PinboardShot-0.17.0-55.dmg",
-      "sha256": "0cc86d4cdcec6bc6a07ffb63ea369b054b987b5cea1d2bba55db7b1d13c25113"
+      "name": "PinboardShot-1.0.0-57.dmg",
+      "url": "https://github.com/agent-club/PinboardShot/releases/download/v1.0.0/PinboardShot-1.0.0-57.dmg",
+      "sha256": "99b4ce5a9586ef8742c23aefaec25bbb7a8e741ecd6951393bdc08a7473aa928"
     },
     "zip": {
-      "name": "PinboardShot-0.17.0-55.zip",
-      "url": "https://github.com/agent-club/PinboardShot/releases/download/v0.17.0/PinboardShot-0.17.0-55.zip",
-      "sha256": "2eed9805aa066c12fc429d5bff0fbb8cc186dc428db475fcf32fe21ab9e49561"
+      "name": "PinboardShot-1.0.0-57.zip",
+      "url": "https://github.com/agent-club/PinboardShot/releases/download/v1.0.0/PinboardShot-1.0.0-57.zip",
+      "sha256": "a852e699cb6e94bc5910f86b82c6116e1d724ff5692031007c361f45b7a7cb17"
     },
     "appcast": {
       "name": "appcast.xml",
-      "url": "https://github.com/agent-club/PinboardShot/releases/download/v0.17.0/appcast.xml",
-      "sha256": "ddbd70364fcc1a5d126c77d3e1dc03e2f334c17f1d1ef6607a1b9d86c0532d51"
+      "url": "https://github.com/agent-club/PinboardShot/releases/download/v1.0.0/appcast.xml",
+      "sha256": "c349529818b46d855c2f7986225ec509d586a7eedbb09f03c3dc1d7364fb301f"
     }
   },
   "zh": {
     "label": "最新版本",
-    "title": "设置搜索、磁力桌面动画与安装引导更新",
+    "title": "截图盒悬停操作与磁力桌面新动效",
     "changes": [
-      "设置采用分组文字侧栏，新增功能搜索，截图、浏览器连接、权限、隐私和更新可直接进入",
-      "磁力桌面默认使用 Dock 式平滑缩放完成展开、收起、抽出和回收，保留其他动画与减少动态效果",
-      "截图盒没有图片时自动隐藏，不再占用桌面布局空间",
-      "DMG 新增中英双语拖放安装引导、Applications 快捷入口和菜单栏启动说明",
-      "支持 macOS 14 及以上，包含 Apple Silicon 与 Intel 架构；应用与 DMG 均通过 Apple 公证"
+      "将鼠标移到截图盒预览区，点击左半边浏览，点击右半边收起磁力桌面。毛玻璃高光随指针滑动。",
+      "磁吸手柄的缩小与展开过渡更自然。按住 Option 点击扇面卡片即可复制截图。",
+      "重新设计菜单栏面板、截图完成提示和设置中的历史记录与贴图工作区预览。",
+      "复用历史缩略图和马赛克预览，优化截图导出与隐形水印处理。",
+      "支持 Apple Silicon 与 Intel Mac，完整功能需要 macOS 14 或更高版本。macOS 11–13 会显示升级提示。"
     ]
   },
   "en": {
     "label": "Latest",
-    "title": "Settings search, Magnetic Desktop motion, and installation guidance",
+    "title": "Photo box hover controls and smoother Magnetic Desktop motion",
     "changes": [
-      "Settings has a grouped text sidebar and feature search, with direct access to capture, browser connections, permissions, privacy, and updates.",
-      "Magnetic Desktop uses smooth Dock-style scaling by default for unfolding, folding, extraction, and returns, retaining other animation styles and reduced motion.",
-      "An empty screenshot box stays hidden and no longer occupies desktop layout space.",
-      "The DMG adds bilingual drag-to-install instructions, an Applications shortcut, and menu-bar launch guidance.",
-      "Supports macOS 14 or later on Apple Silicon and Intel. The app and DMG are Apple-notarized."
+      "Hover over the photo box preview. Click the left half to browse or the right half to collapse Magnetic Desktop. A frosted highlight follows the pointer.",
+      "The magnetic handle shrinks and expands more smoothly. Option-click a card in the fan to copy a capture.",
+      "The menu bar panel, capture confirmation, and previews for history and pin workspaces in Settings have a new look.",
+      "PinboardShot reuses history thumbnails and mosaic previews and streamlines capture exports and invisible watermark processing.",
+      "Supports Apple Silicon and Intel Macs. Full functionality requires macOS 14 or later. macOS 11–13 shows an upgrade notice."
     ]
   }
 }

@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let localizationStore = LocalizationStore()
     private let updateManager = UpdateManager()
     private let watermarkService = InvisibleWatermarkService()
+    private var isDetectingWatermark = false
     private let annotationEditorController = AnnotationEditorController()
     private let captureToolsController = CaptureToolsController()
     private let shortRecordingController = ShortRecordingController()
@@ -233,9 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func schedulePinSessionRecoverySave() {
-        pinSessionRecoverySaveTimer?.invalidate()
-        pinSessionRecoverySaveTimer = nil
         guard PinSessionRecoverySettings().isEnabled else {
+            pinSessionRecoverySaveTimer?.invalidate()
+            pinSessionRecoverySaveTimer = nil
             try? pinWorkspaceStore.clearRecoverySession()
             return
         }
@@ -244,6 +245,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try pinWorkspaceStore.invalidateRecoverySession()
         } catch {
             try? pinWorkspaceStore.clearRecoverySession()
+        }
+        if let timer = pinSessionRecoverySaveTimer, timer.isValid {
+            timer.fireDate = Date(timeIntervalSinceNow: 0.75)
+            return
         }
         pinSessionRecoverySaveTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) {
             [weak self] _ in
@@ -335,10 +340,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trayIconAnimationTimer = nil
     }
 
-    private func refreshTrayPanel() {
+    private func refreshTrayPanel(preparingToShow: Bool = false) {
         let permissionGranted = captureService.hasScreenCaptureAccess
-        appHealth.screenCapturePermissionGranted = permissionGranted
-        appHealth.failedHotKeyCount = failedHotKeyBindings.count
+        if appHealth.screenCapturePermissionGranted != permissionGranted {
+            appHealth.screenCapturePermissionGranted = permissionGranted
+        }
+        if appHealth.failedHotKeyCount != failedHotKeyBindings.count {
+            appHealth.failedHotKeyCount = failedHotKeyBindings.count
+        }
+        guard preparingToShow || statusPanel.isShown else { return }
         let pinCount = pinManager.count
         let screenHeight = statusItem?.button?.window?.screen?.visibleFrame.height
             ?? NSScreen.main?.visibleFrame.height
@@ -402,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusPanel.close()
         } else {
             stopStatusItemIconAnimation()
-            refreshTrayPanel()
+            refreshTrayPanel(preparingToShow: true)
             statusPanel.show(relativeTo: button)
         }
     }
@@ -560,15 +570,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func detectInvisibleWatermark() {
+        guard !isDetectingWatermark else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.allowsMultipleSelection = false
         panel.message = L10n.text("watermark.detect.panelMessage")
-        guard panel.runModal() == .OK, let url = panel.url,
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        isDetectingWatermark = true
+        Task {
+            defer { isDetectingWatermark = false }
+            do {
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: url, options: .mappedIfSafe)
+                }.value
+                let detection = await watermarkService.detect(in: data)
+                presentWatermarkDetection(detection)
+            } catch {
+                present(error: error)
+            }
+        }
+    }
 
+    private func presentWatermarkDetection(_ detection: InvisibleWatermarkDetection) {
         let alert = NSAlert()
-        switch watermarkService.detect(in: data) {
+        switch detection {
         case .notFound:
             alert.messageText = L10n.text("watermark.detect.notFoundTitle")
             alert.informativeText = L10n.text("watermark.detect.notFoundMessage")
@@ -654,8 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     CaptureDiagnostics.recordPhase("scrollCaptureCancelled")
                     return
                 }
-                let shouldPin = capturePipeline.completeCapture(explicitPin: false)
-                completeCapture(result.image, pin: shouldPin, privacyContext: result.privacyContext)
+                try await finishNativeCapture(result.image, privacyContext: result.privacyContext, scrolling: true)
                 CaptureDiagnostics.recordPhase("scrollCaptureCompleted")
                 refreshTrayPanel()
                 return
@@ -666,7 +690,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 annotations: selection.annotations
             )
             let image = try await captureService.scaleForExport(nativeImage)
-            let shouldPin = capturePipeline.completeCapture(explicitPin: selection.disposition == .pin)
             var draft: AnnotationDraft?
             var draftError: Error?
             if EditableDraftSettings.isEnabled() || !selection.annotations.isEmpty {
@@ -675,7 +698,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                 logicalSize: selection.rect.size, strokes: selection.annotations)
                 } catch { draftError = error }
             }
-            completeCapture(image, pin: shouldPin, privacyContext: privacyContext, draft: draft)
+            try await finishNativeCapture(
+                image, privacyContext: privacyContext, explicitPin: selection.disposition == .pin, draft: draft
+            )
             if let draftError { present(error: draftError) }
             CaptureDiagnostics.recordPhase("completed")
         } catch {
@@ -696,8 +721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let nativeImage = try captureService.captureRegionNative(selection, from: prepared.snapshot)
             let image = try await captureService.scaleForExport(nativeImage)
-            let shouldPin = capturePipeline.completeCapture(explicitPin: false)
-            completeCapture(image, pin: shouldPin, privacyContext: privacyContext)
+            try await finishNativeCapture(image, privacyContext: privacyContext)
             CaptureDiagnostics.recordPhase("repeatedRegionCompleted")
             refreshTrayPanel()
         } catch {
@@ -728,10 +752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 CaptureDiagnostics.recordPhase("scrollCaptureCancelled")
                 return
             }
-            let preparedCapture = try await watermarkService.prepareScrollingCapture(result.image)
-            let shouldPin = capturePipeline.completeCapture(explicitPin: false)
-            completeCapture(result.image, pin: shouldPin, privacyContext: result.privacyContext,
-                            preparedCapture: preparedCapture)
+            try await finishNativeCapture(result.image, privacyContext: result.privacyContext, scrolling: true)
             CaptureDiagnostics.recordPhase("scrollCaptureCompleted")
             refreshTrayPanel()
         } catch {
@@ -769,8 +790,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let image = try await captureService.captureCurrentDisplay()
             CaptureDiagnostics.recordPhase("displayCaptured")
-            let shouldPin = capturePipeline.completeCapture(explicitPin: false)
-            completeCapture(image, pin: shouldPin, privacyContext: privacyContext)
+            try await finishNativeCapture(image, privacyContext: privacyContext)
             CaptureDiagnostics.recordPhase("displayCompleted")
             refreshTrayPanel()
         } catch {
@@ -785,10 +805,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let result = try await captureService.captureWindowUnderPointer()
             CaptureDiagnostics.recordPhase("windowCaptured")
-            let shouldPin = capturePipeline.completeCapture(explicitPin: false)
-            completeCapture(
+            try await finishNativeCapture(
                 result.image,
-                pin: shouldPin,
                 privacyContext: CapturePrivacyContext(
                     sourceApplicationBundleIdentifier: result.sourceApplicationBundleIdentifier
                 )
@@ -800,6 +818,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             CaptureDiagnostics.recordError(error)
             present(error: error)
         }
+    }
+
+    private func finishNativeCapture(
+        _ image: NSImage,
+        privacyContext: CapturePrivacyContext,
+        explicitPin: Bool = false,
+        draft: AnnotationDraft? = nil,
+        scrolling: Bool = false
+    ) async throws {
+        // Keep the reservation until encoding finishes so a pin shortcut still targets this capture.
+        let capture = try await watermarkService.prepareCaptureForExport(image, scrolling: scrolling)
+        let shouldPin = capturePipeline.completeCapture(explicitPin: explicitPin)
+        completeCapture(image, pin: shouldPin, privacyContext: privacyContext, preparedCapture: capture, draft: draft)
     }
 
     private func completeCapture(
@@ -859,7 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do { try captureToolsController.guide.append(capture.image) }
             catch { present(error: error) }
         } else {
-            presentQuickCaptureOverlay(capture.image, privacyContext: privacyContext, draft: editableDraft,
+            presentQuickCaptureOverlay(capture, privacyContext: privacyContext, draft: editableDraft,
                                        keepDraft: keepDraft && historyItem != nil)
         }
     }
@@ -899,18 +930,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentQuickCaptureOverlay(
-        _ image: NSImage,
+        _ capture: WatermarkedCapture,
         privacyContext: CapturePrivacyContext,
         draft: AnnotationDraft? = nil,
         keepDraft: Bool = false
     ) {
         guard QuickCaptureOverlaySettings.isEnabled() else { return }
+        let image = capture.image
         captureResultOverlay.show(
             image: image,
             actions: QuickCaptureOverlayActions(
                 copy: { [weak self] in
                     guard let self else { return }
-                    if !self.imageClipboard.write(image) {
+                    if !self.imageClipboard.write(image, pngData: capture.pngData) {
                         self.present(error: PinboardShotError.imageEncodingFailed)
                         return
                     }
@@ -919,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 save: { [weak self] in
                     guard let self else { return }
                     do {
-                        if try ImageFileExporter.save(image) {
+                        if try ImageFileExporter.save(image, pngData: capture.pngData) {
                             self.captureResultOverlay.dismiss()
                         }
                     } catch {

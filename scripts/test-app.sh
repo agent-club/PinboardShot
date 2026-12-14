@@ -42,9 +42,30 @@ PY
   fi
 }
 
-# AppKit fixtures share application/window state, so run them serially. Isolate
-# WebKit initialization, which otherwise stops this Swift Testing host's main loop.
+# Closing a window can stop Swift Testing's main loop during a later test.
+# Run window fixtures in separate hosts and require a summary from each.
+pin_cases=(
+  pinImageViewMovesItsWindow pinPanelRoutesRightClickToContextMenu pinPanelHandlesMenuTrackingEvents
+  multiplePinnedImages pinnedImageRestoresInitialState pinnedImageMetadataComparisonAndSessionCallbacks
+  pinWorkspaceRestoreConstrainsFrameAndClearsUnavailableAppBinding pinPanelCommandWClosesCurrentPin
+  pinShadowPreference wheelPreservesPointer
+)
+isolated=(
+  'MagneticDesktopTests'
+  'TrayPanelControllerTests'
+  'editorControls'
+  'editorLayoutAndDraftDefault'
+  'toolsWindow'
+  'OverlayToolbarTooltipTests|CaptureResultOverlayTests|selectionSizePopoverCompletesInteraction'
+  'SelectionOverlayPlacementTests'
+  "$(IFS='|'; printf '%s' "${pin_cases[*]}")"
+  'renderedReleaseText'
+)
+isolated_pattern="$(IFS='|'; printf '%s' "${isolated[*]}")"
 run_phase "App and bridge" 2 "$test_logs/app.log" \
-  swift test -c "$configuration" --no-parallel --skip renderedReleaseText
-run_phase "WebKit integration" 1 "$test_logs/webkit.log" \
-  swift test -c "$configuration" --skip-build --no-parallel --filter renderedReleaseText
+  swift test -c "$configuration" --no-parallel --skip "$isolated_pattern"
+for fixture in "${isolated[@]}"; do
+  label="${fixture%%|*}"
+  run_phase "$label" 1 "$test_logs/$label.log" \
+    swift test -c "$configuration" --skip-build --no-parallel --filter "$fixture"
+done

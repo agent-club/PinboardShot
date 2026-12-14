@@ -5,7 +5,8 @@ let package = Package(
     name: "PinboardShot",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "PinboardShot", targets: ["PinboardShot"]),
+        .executable(name: "PinboardShot", targets: ["PinboardShotCommand"]),
+        .library(name: "PinboardShotRuntime", type: .dynamic, targets: ["PinboardShot"]),
         .executable(name: "PinboardShotBrowserHost", targets: ["PinboardShotBrowserHost"]),
         .library(name: "BrowserCaptureBridge", targets: ["BrowserCaptureBridge"])
     ],
@@ -13,10 +14,11 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4")
     ],
     targets: [
-        .executableTarget(
+        .target(
             name: "PinboardShot",
             dependencies: [.product(name: "Sparkle", package: "Sparkle"), "BrowserCaptureBridge"]
         ),
+        .executableTarget(name: "PinboardShotCommand", dependencies: ["PinboardShot"]),
         .target(name: "BrowserCaptureBridge"),
         .executableTarget(
             name: "PinboardShotBrowserHost",

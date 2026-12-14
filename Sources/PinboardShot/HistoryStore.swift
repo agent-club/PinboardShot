@@ -151,7 +151,13 @@ final class HistoryStore: ObservableObject {
     @Published private(set) var retentionErrorMessage: String?
     private let fileManager: FileManager
     private let defaults: UserDefaults
-    private let thumbnailCache = NSCache<NSString, NSImage>()
+    private let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        // History previews request several sizes, so bound both entry count and estimated decoded pixels.
+        cache.countLimit = 48
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
     private var activeOCRRequests: [UUID: UUID] = [:]
 
     init(fileManager: FileManager = .default, defaults: UserDefaults = .standard) {
@@ -268,17 +274,19 @@ final class HistoryStore: ObservableObject {
     }
 
     func thumbnail(for item: HistoryItem, maxPixelSize: Int = 180) async -> NSImage? {
-        let cacheKey = "\(item.filename)-\(maxPixelSize)" as NSString
+        guard !Task.isCancelled else { return nil }
+        let cacheKey = "\(item.id)-\(maxPixelSize)" as NSString
         if let cached = thumbnailCache.object(forKey: cacheKey) {
-            return cached
+            return items.contains(where: { $0.id == item.id }) ? cached : nil
         }
         let url = fileURL(for: item)
-        let image = await Task.detached(priority: .utility) {
+        let thumbnail = await Task.detached(priority: .utility) {
             Self.makeThumbnail(from: url, maxPixelSize: maxPixelSize)
         }.value
-        if let image {
-            thumbnailCache.setObject(image, forKey: cacheKey)
-        }
+        // Deletion or a new selection can overtake the decoder.
+        guard !Task.isCancelled, let thumbnail, items.contains(where: { $0.id == item.id }) else { return nil }
+        let image = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+        thumbnailCache.setObject(image, forKey: cacheKey, cost: thumbnail.bytesPerRow * thumbnail.height)
         return image
     }
 
@@ -654,7 +662,7 @@ final class HistoryStore: ObservableObject {
         return (attributes[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private nonisolated static func makeThumbnail(from url: URL, maxPixelSize: Int) -> NSImage? {
+    private nonisolated static func makeThumbnail(from url: URL, maxPixelSize: Int) -> CGImage? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else { return nil }
         let thumbnailOptions = [
@@ -663,9 +671,6 @@ final class HistoryStore: ObservableObject {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ] as CFDictionary
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else {
-            return nil
-        }
-        return NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions)
     }
 }

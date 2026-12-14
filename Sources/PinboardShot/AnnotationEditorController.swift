@@ -17,6 +17,10 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
     private var selectedTool: AnnotationTool = .mosaic
     private var draftCheckbox: NSButton?
     private weak var toolControl: NSSegmentedControl?
+    private var redactionControls: [NSButton] = []
+    private var redactionTask: Task<Void, Never>? {
+        didSet { redactionControls.forEach { $0.isEnabled = redactionTask == nil } }
+    }
 
     func edit(image: NSImage, draft: AnnotationDraft? = nil, initialTool: AnnotationTool = .mosaic,
               keepDraft: Bool? = nil) async -> AnnotationEditResult? {
@@ -140,6 +144,7 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
         let cancel = ActionButton(title: L10n.text("common.cancel"), target: self, action: #selector(cancel))
         let copy = ActionButton(title: L10n.text("annotation.copy"), target: self, action: #selector(copyResult))
         let pin = ActionButton(title: L10n.text("annotation.pin"), target: self, action: #selector(pinResult))
+        redactionControls = [smartRedact, crop, rotate, copy, pin]
         copy.keyEquivalent = "\r"
         pin.bezelStyle = .rounded
         let rulerBar = NSStackView(views: [NSTextField(labelWithString: L10n.text("annotation.tool.ruler")), rulerUnit, rulerMode])
@@ -259,19 +264,25 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
         }
     }
     @objc private func smartRedact() {
-        guard let source = canvas?.sourceImageForAnalysis else { return }
-        let boxed = AnnotationAnalysisSource(image: source)
-        Task { @MainActor [weak self] in
-            let regions = await Task.detached(priority: .userInitiated) {
-                (try? TextRecognitionService.sensitiveRegions(in: boxed.image)) ?? []
+        guard redactionTask == nil, let canvas else { return }
+        let source = canvas.sourceImageForAnalysis
+        redactionTask = Task { @MainActor [weak self, weak canvas] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try TextRecognitionService.sensitiveRegions(in: source) }
             }.value
-            guard let self else { return }
-            if regions.isEmpty {
+            // A closed editor can be reused for another image before Vision finishes.
+            guard !Task.isCancelled, let self, let canvas, self.canvas === canvas else { return }
+            defer { self.redactionTask = nil }
+            guard canvas.sourceImageForAnalysis === source else { return }
+            switch result {
+            case .failure(let error):
+                NSAlert(error: error).runModal()
+            case .success(let regions) where regions.isEmpty:
                 let alert = NSAlert()
                 alert.messageText = L10n.text("annotation.smartRedactNone")
                 alert.runModal()
-            } else {
-                self.canvas?.addRedactionRegions(regions)
+            case .success(let regions):
+                canvas.addRedactionRegions(regions)
             }
         }
     }
@@ -280,9 +291,10 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
     @objc private func pinResult() { finishResult(disposition: .pin) }
 
     private func finishResult(disposition: SelectionDisposition) {
-        guard let image = canvas?.renderedImage() else { return }
+        guard redactionTask == nil, let canvas else { return }
         do {
-            let draft = draftCheckbox?.state == .on ? try canvas?.editableDraft() : nil
+            guard let image = canvas.renderedImage() else { throw PinboardShotError.imageEncodingFailed }
+            let draft = draftCheckbox?.state == .on ? try canvas.editableDraft() : nil
             finish(AnnotationEditResult(image: image, disposition: disposition, draft: draft))
         } catch {
             let alert = NSAlert(error: error)
@@ -293,6 +305,9 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
     private func finish(_ result: AnnotationEditResult?, closeWindow: Bool = true) {
         guard let continuation else { return }
         self.continuation = nil
+        redactionTask?.cancel()
+        redactionTask = nil
+        redactionControls.removeAll()
         windowController?.window?.delegate = nil
         if closeWindow { windowController?.close() }
         windowController = nil
@@ -346,10 +361,6 @@ final class AnnotationTextField: NSTextField {
 }
 
 private struct OCRSourceImage: @unchecked Sendable {
-    let image: CGImage
-}
-
-private struct AnnotationAnalysisSource: @unchecked Sendable {
     let image: CGImage
 }
 
@@ -427,8 +438,8 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var pendingStroke: AnnotationStroke?
     private var currentStroke: AnnotationStroke?
     private var cachedImage: NSImage
-    // 首次马赛克笔迹才生成底图，随后拖动复用，避免打开普通标注时处理整张 Retina 图。
-    private var pixelatedPreviewImage: NSImage?
+    // 拖动预览和落笔共用同一张像素化底图，换图时释放。
+    private var mosaicPreview: (pixelation: AnnotationRenderer.Pixelation, image: NSImage)?
     private var doubleClickTracker = SelectionDoubleClickTracker()
     // 输入框只承载临时编辑；索引区分新增与替换，选中索引负责画布反馈和工具栏样式回填。
     private weak var activeTextField: NSTextField?
@@ -457,7 +468,6 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         self.contentInset = contentInset
         history = AnnotationHistory(strokes: initialStrokes)
         cachedImage = NSImage(cgImage: sourceImage, size: logicalSize)
-        pixelatedPreviewImage = nil
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -615,6 +625,12 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         } else if let selectedRectangleIndex,
                   history.strokes.indices.contains(selectedRectangleIndex) {
             drawAnnotationSelection(for: history.strokes[selectedRectangleIndex], in: rect)
+        }
+        // Both drawing and moving a mosaic sample the original bitmap.
+        if currentStroke?.tool == .mosaic || rectangleDragPreviewStroke?.tool == .mosaic {
+            for mask in history.strokes where mask.tool == .redaction {
+                drawPreview(mask, in: rect)
+            }
         }
     }
 
@@ -901,13 +917,13 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         finishTextDrag(commit: false)
         sourceImage = image
         self.logicalSize = logicalSize
-        pixelatedPreviewImage = nil
+        mosaicPreview = nil
         rebuildCache()
     }
 
     func renderedImage() -> NSImage? {
         commitPendingText()
-        guard let rendered = try? AnnotationRenderer.render(image: sourceImage, strokes: history.strokes) else { return nil }
+        guard let rendered = try? render(history.strokes) else { return nil }
         return NSImage(cgImage: rendered, size: logicalSize)
     }
 
@@ -953,7 +969,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
             .integral.intersection(CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height))
         let remainingStrokes = history.strokes.enumerated().compactMap { $0.offset == selectedRectangleIndex ? nil : $0.element }
         guard crop.width >= 3, crop.height >= 3,
-              let rendered = try? AnnotationRenderer.render(image: sourceImage, strokes: remainingStrokes),
+              let rendered = try? render(remainingStrokes),
               let cropped = rendered.cropping(to: crop) else { return false }
         logicalSize = CGSize(width: crop.width / CGFloat(sourceImage.width) * logicalSize.width,
                              height: crop.height / CGFloat(sourceImage.height) * logicalSize.height)
@@ -966,7 +982,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
 
     func rotateClockwise() {
         commitPendingText()
-        guard let rendered = try? AnnotationRenderer.render(image: sourceImage, strokes: history.strokes),
+        guard let rendered = try? render(history.strokes),
               let rotated = Self.rotatedClockwise(rendered) else { return }
         sourceImage = rotated
         logicalSize = CGSize(width: logicalSize.height, height: logicalSize.width)
@@ -990,7 +1006,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private func refreshSourceCaches() {
         zoomToFit()
         cachedImage = NSImage(cgImage: sourceImage, size: logicalSize)
-        pixelatedPreviewImage = nil
+        mosaicPreview = nil
         onHistoryChanged?(false, false)
         needsDisplay = true
     }
@@ -1011,11 +1027,15 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         return context.makeImage()
     }
 
+    private func render(_ strokes: [AnnotationStroke]) throws -> CGImage {
+        try AnnotationRenderer.render(image: sourceImage, strokes: strokes, pixelation: mosaicPreview?.pixelation)
+    }
+
     private func rebuildCache(excludingTextAt excludedIndex: Int? = nil) {
         let renderStrokes = history.strokes.enumerated().compactMap { index, stroke in
             index == excludedIndex ? nil : stroke
         }
-        if let rendered = try? AnnotationRenderer.render(image: sourceImage, strokes: renderStrokes) {
+        if let rendered = try? render(renderStrokes) {
             cachedImage = NSImage(cgImage: rendered, size: logicalSize)
         }
         onHistoryChanged?(history.canUndo, history.canRedo)
@@ -1541,12 +1561,12 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         path.lineWidth = max(1, stroke.width * min(rect.width, rect.height))
-        if stroke.tool == .mosaic, pixelatedPreviewImage == nil {
-            pixelatedPreviewImage = AnnotationRenderer.makePixelated(sourceImage).map {
-                NSImage(cgImage: $0, size: logicalSize)
+        if stroke.tool == .mosaic, mosaicPreview == nil {
+            mosaicPreview = AnnotationRenderer.Pixelation(source: sourceImage).map {
+                ($0, NSImage(cgImage: $0.bitmap, size: logicalSize))
             }
         }
-        if stroke.tool == .mosaic, let pixelatedPreviewImage,
+        if stroke.tool == .mosaic, let pixelatedPreviewImage = mosaicPreview?.image,
            let context = NSGraphicsContext.current?.cgContext {
             // 用当前未提交笔迹作为 clip，鼠标移动时直接露出像素化底图。
             context.saveGState()
@@ -1590,8 +1610,8 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
                 stroke.color.nsColor.setStroke()
                 NSBezierPath(ovalIn: box).stroke()
             } else if stroke.tool == .redaction {
-                NSColor.black.withAlphaComponent(0.7).setFill()
-                box.fill()
+                NSColor.black.setFill()
+                box.integral.fill()
             } else {
                 NSBezierPath(rect: box).stroke()
             }

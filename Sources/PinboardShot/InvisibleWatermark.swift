@@ -48,12 +48,6 @@ struct WatermarkedCapture {
     let pngData: Data
 }
 
-private struct ScrollCaptureImageWork: @unchecked Sendable {
-    let image: NSImage
-    let pngData: Data?
-    let imageSHA256: String?
-}
-
 @MainActor
 /// 保存“随机截图 ID → 用户填写信息”的本地映射；密钥仅在首次签名或验签时从钥匙串加载。
 final class InvisibleWatermarkStore: ObservableObject {
@@ -207,43 +201,45 @@ final class InvisibleWatermarkService {
         )
     }
 
-    func prepareScrollingCapture(_ image: NSImage) async throws -> WatermarkedCapture {
+    func prepareCaptureForExport(_ image: NSImage, scrolling: Bool = false) async throws -> WatermarkedCapture {
         let settings = InvisibleWatermarkSettings.current(defaults: defaults)
         let id = UUID()
         let createdAt = Date()
-        let input = ScrollCaptureImageWork(image: image, pngData: nil, imageSHA256: nil)
-        // Encoding and optional pixel watermarking scale with the full document.
-        // Keep this work off the main actor so a very long capture stays responsive.
-        let prepared = try await Task.detached(priority: .userInitiated) {
-            let output = settings.enabled
-                ? try InvisibleWatermarkCodec.embed(id: id, in: input.image)
-                : input.image
-            guard let pngData = output.mappedPNGData else { throw PinboardShotError.imageEncodingFailed }
+        // Resolve AppKit representations on the main actor. Only immutable pixels cross to the encoder.
+        let logicalSize = image.size
+        guard let source = image.cgImageForEncoding else {
+            if settings.enabled { throw InvisibleWatermarkError.imageTooSmall }
+            throw PinboardShotError.imageEncodingFailed
+        }
+        let (pngData, hash) = try await Task.detached(priority: .userInitiated) {
+            let output = settings.enabled ? try InvisibleWatermarkCodec.embed(id: id, in: source) : source
+            guard let data = scrolling ? output.mappedPNGData : output.pngData else {
+                throw PinboardShotError.imageEncodingFailed
+            }
             let hash = settings.enabled
-                ? SHA256.hash(data: pngData).map { String(format: "%02x", $0) }.joined()
+                ? SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                 : nil
-            return ScrollCaptureImageWork(image: output, pngData: pngData, imageSHA256: hash)
+            return (data, hash)
         }.value
-        guard let pngData = prepared.pngData else { throw PinboardShotError.imageEncodingFailed }
-        if let hash = prepared.imageSHA256 {
+        if let hash {
             _ = try store.add(id: id, createdAt: createdAt, settings: settings, imageSHA256: hash)
-            return WatermarkedCapture(
-                image: try compressedImage(from: pngData, logicalSize: image.size),
-                pngData: pngData
-            )
         }
         return WatermarkedCapture(
-            image: try compressedImage(from: pngData, logicalSize: image.size),
+            image: try compressedImage(from: pngData, logicalSize: logicalSize),
             pngData: pngData
         )
     }
 
-    func detect(in imageData: Data) -> InvisibleWatermarkDetection {
-        guard let image = NSImage(data: imageData),
-              let id = try? InvisibleWatermarkCodec.detect(in: image) else { return .notFound }
+    func detect(in imageData: Data) async -> InvisibleWatermarkDetection {
+        let detection = await Task.detached(priority: .userInitiated) { () -> (UUID, String)? in
+            guard let image = NSImage(data: imageData),
+                  let id = try? InvisibleWatermarkCodec.detect(in: image) else { return nil }
+            let hash = SHA256.hash(data: imageData).map { String(format: "%02x", $0) }.joined()
+            return (id, hash)
+        }.value
+        guard let (id, hash) = detection else { return .notFound }
         guard let record = store.record(for: id) else { return .recordMissing(id: id) }
         guard store.isAuthentic(record) else { return .invalidRecord(id: id) }
-        let hash = SHA256.hash(data: imageData).map { String(format: "%02x", $0) }.joined()
         return .verified(record: record, exactImage: hash == record.imageSHA256)
     }
 
@@ -272,7 +268,12 @@ enum InvisibleWatermarkCodec {
     private static let strength = 4
 
     static func embed(id: UUID, in image: NSImage) throws -> NSImage {
-        guard let source = cgImage(from: image), source.width >= minimumWidth, source.height >= minimumHeight else {
+        guard let source = image.cgImageForEncoding else { throw InvisibleWatermarkError.imageTooSmall }
+        return NSImage(cgImage: try embed(id: id, in: source), size: image.size)
+    }
+
+    static func embed(id: UUID, in source: CGImage) throws -> CGImage {
+        guard source.width >= minimumWidth, source.height >= minimumHeight else {
             throw InvisibleWatermarkError.imageTooSmall
         }
         let payload = makePayload(id: id)
@@ -319,11 +320,11 @@ enum InvisibleWatermarkCodec {
         }
 
         guard let marked = context.makeImage() else { throw InvisibleWatermarkError.imageConversionFailed }
-        return NSImage(cgImage: marked, size: image.size)
+        return marked
     }
 
     static func detect(in image: NSImage) throws -> UUID? {
-        guard let source = cgImage(from: image), source.width >= minimumWidth, source.height >= minimumHeight else {
+        guard let source = image.cgImageForEncoding, source.width >= minimumWidth, source.height >= minimumHeight else {
             throw InvisibleWatermarkError.imageTooSmall
         }
         guard let context = rgbaContext(width: source.width, height: source.height) else {
@@ -377,45 +378,58 @@ enum InvisibleWatermarkCodec {
         let gridColumns = tileColumns * horizontalRepeats
         let gridRows = tileRows * verticalRepeats
 
-        for y in stride(from: 0, to: height, by: step) {
-            let normalizedY = transform.top + (Double(y) + 0.5) / Double(height) * transform.heightSpan
-            guard normalizedY >= 0, normalizedY < 1 else { continue }
-            let scaledY = normalizedY * Double(gridRows)
-            let gridY = min(gridRows - 1, Int(scaledY))
-            let cellY = gridY % tileRows
-            let localY = min(patternDivisions - 1, Int((scaledY - floor(scaledY)) * Double(patternDivisions)))
-            for x in stride(from: 0, to: width, by: step) {
-                let normalizedX = transform.left + (Double(x) + 0.5) / Double(width) * transform.widthSpan
-                guard normalizedX >= 0, normalizedX < 1 else { continue }
-                let scaledX = normalizedX * Double(gridColumns)
-                let gridX = min(gridColumns - 1, Int(scaledX))
-                let bitIndex = cellY * tileColumns + (gridX % tileColumns)
-                let localX = min(patternDivisions - 1, Int((scaledX - floor(scaledX)) * Double(patternDivisions)))
-                let checkerSign = (localX + localY).isMultiple(of: 2) ? 1.0 : -1.0
-                let offset = (y * width + x) * 4
-                let luminance = 0.2126 * Double(bytes[offset])
-                    + 0.7152 * Double(bytes[offset + 1])
-                    + 0.0722 * Double(bytes[offset + 2])
-                scores[bitIndex] += luminance * checkerSign
-            }
+        var columns: [(offset: Int, column: Int, even: Bool)] = []
+        columns.reserveCapacity(width / step + 1)
+        for x in stride(from: 0, to: width, by: step) {
+            let normalizedX = transform.left + (Double(x) + 0.5) / Double(width) * transform.widthSpan
+            guard normalizedX >= 0, normalizedX < 1 else { continue }
+            let scaledX = normalizedX * Double(gridColumns)
+            let gridX = min(gridColumns - 1, Int(scaledX))
+            let localX = min(patternDivisions - 1, Int((scaledX - floor(scaledX)) * Double(patternDivisions)))
+            columns.append((x * 4, gridX % tileColumns, localX.isMultiple(of: 2)))
         }
 
+        // Score every repeat of the magic bytes before scanning the remaining rows.
+        // Each bit retains the same sample order as a full image pass.
+        let headerRows = (magic.count * 8 + tileColumns - 1) / tileColumns
         var payload = [UInt8](repeating: 0, count: payloadByteCount)
-        for bitIndex in 0..<payloadBitCount where scores[bitIndex] > 0 {
-            payload[bitIndex / 8] |= 1 << (7 - bitIndex % 8)
+        for rows in [0..<headerRows, headerRows..<tileRows] {
+            for y in stride(from: 0, to: height, by: step) {
+                let normalizedY = transform.top + (Double(y) + 0.5) / Double(height) * transform.heightSpan
+                guard normalizedY >= 0, normalizedY < 1 else { continue }
+                let scaledY = normalizedY * Double(gridRows)
+                let gridY = min(gridRows - 1, Int(scaledY))
+                let cellY = gridY % tileRows
+                guard rows.contains(cellY) else { continue }
+                let localY = min(patternDivisions - 1, Int((scaledY - floor(scaledY)) * Double(patternDivisions)))
+                let evenRow = localY.isMultiple(of: 2)
+                let row = bytes.advanced(by: y * width * 4)
+                for sample in columns {
+                    let luminance = 0.2126 * Double(row[sample.offset])
+                        + 0.7152 * Double(row[sample.offset + 1])
+                        + 0.0722 * Double(row[sample.offset + 2])
+                    scores[cellY * tileColumns + sample.column] += sample.even == evenRow ? luminance : -luminance
+                }
+            }
+            for bitIndex in (rows.lowerBound * tileColumns)..<(rows.upperBound * tileColumns) where scores[bitIndex] > 0 {
+                payload[bitIndex / 8] |= 1 << (7 - bitIndex % 8)
+            }
+            guard payload.starts(with: magic) else { return [] }
         }
         return payload
     }
 
     // 检测时尝试原图和至多 15% 的常见边缘裁剪映射；校验头与 CRC 共同过滤误报。
     private static let detectionTransforms: [DetectionTransform] = {
-        var result = [DetectionTransform(left: 0, top: 0, widthSpan: 1, heightSpan: 1)]
-        for widthSpan in [0.95, 0.90, 0.85] {
+        func offsets(_ span: Double) -> [Double] {
+            let margin = 1 - span
+            return margin == 0 ? [0] : [0, margin / 2, margin]
+        }
+        var result = [DetectionTransform]()
+        for widthSpan in [1.0, 0.95, 0.90, 0.85] {
             for heightSpan in [1.0, 0.95, 0.90, 0.85] {
-                let horizontalMargin = 1 - widthSpan
-                let verticalMargin = 1 - heightSpan
-                for left in [0.0, horizontalMargin / 2, horizontalMargin] {
-                    for top in [0.0, verticalMargin / 2, verticalMargin] {
+                for left in offsets(widthSpan) {
+                    for top in offsets(heightSpan) {
                         result.append(DetectionTransform(left: left, top: top, widthSpan: widthSpan, heightSpan: heightSpan))
                     }
                 }
@@ -434,11 +448,6 @@ enum InvisibleWatermarkCodec {
 
     private static func adjusted(_ value: UInt8, by delta: Int) -> UInt8 {
         UInt8(clamping: Int(value) + delta)
-    }
-
-    private static func cgImage(from image: NSImage) -> CGImage? {
-        var rect = CGRect(origin: .zero, size: image.size)
-        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }
 
     private static func rgbaContext(width: Int, height: Int) -> CGContext? {

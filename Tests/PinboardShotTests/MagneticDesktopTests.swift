@@ -66,6 +66,78 @@ private final class MagneticContextMenuProbe: NSObject {
 @Suite("Magnetic Desktop", .serialized)
 @MainActor
 struct MagneticDesktopTests {
+    @Test("Option-click copies a rail card without pinning or overriding a drag")
+    func railClickActions() throws {
+        _ = NSApplication.shared
+        let item = HistoryItem(id: UUID(), createdAt: Date(), filename: "sample.png", pixelWidth: 240, pixelHeight: 140)
+        var actions: [String] = []
+        let host = MagneticCardHostingView(rootView: MagneticCardView(
+            image: syntheticImage(0), item: item, isExpanded: false,
+            onExtract: { actions.append("pin") }, onReturn: {}, onReturnAll: {}, motion: MagneticCardMotion(),
+            onCopy: { actions.append("copy") }, onPin: {}, onEdit: {},
+            onDrag: { _, ended, _ in if ended { actions.append("drag") } }))
+        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: MagneticDesktopGeometry.cardSize),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.setContentSize(MagneticDesktopGeometry.cardSize)
+        func send(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = [], x: CGFloat = 50) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 30),
+                modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            #expect(host.handleMouseEvent(event))
+        }
+        try send(.leftMouseDown)
+        try send(.leftMouseUp)
+        try send(.leftMouseDown, .option)
+        try send(.leftMouseUp, .option)
+        try send(.leftMouseDown, .option)
+        try send(.leftMouseDragged, .option, x: 61)
+        try send(.leftMouseUp, .option, x: 61)
+        #expect(actions == ["pin", "copy", "drag"])
+    }
+
+    @Test("Gallery actions distinguish direct pinning from locating and reject stale selections")
+    func galleryActions() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MagneticGallery-\(UUID())")
+        let suite = "MagneticGallery-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        defaults.set(true, forKey: MagneticDesktopSettings.enabledKey)
+        defaults.set(1, forKey: MagneticDesktopSettings.maximumVisibleKey)
+        let store = HistoryStore(fileManager: MagneticFileManager(root: root), defaults: defaults)
+        for index in 0..<3 { _ = try store.add(syntheticImage(index)) }
+        let controller = MagneticDesktopController(historyStore: store, defaults: defaults,
+            reduceMotion: { true }, pointerLocation: { .zero },
+            screenFrames: { [CGRect(x: -20000, y: -20000, width: 1400, height: 900)] })
+        defer { controller.stop() }
+        // Refresh isolated panels without installing the application's mouse monitors.
+        controller.refresh()
+        try await waitUntil { controller.boxPanel?.isVisible == true }
+        let tray = try #require(controller.boxPanel?.contentView as? MagneticBoxHostingView)
+        tray.rootView.onOpen()
+        let gallery = try #require(controller.contentsPanel?.contentView as? MagneticBoxContentsHostingView)
+        let item = try #require(gallery.rootView.items.last)
+        #expect(tray.rootView.isBrowsing)
+        var copied: UUID?
+        controller.onCopy = { copied = $0.id }
+        gallery.rootView.onCopy(item)
+        #expect(copied == item.id && controller.desktopFrames.isEmpty)
+        gallery.rootView.onRetrieve(item)
+        try await waitUntil { controller.cardPanels[item.id]?.isVisible == true }
+        #expect(controller.desktopFrames.isEmpty && !tray.rootView.isBrowsing)
+        gallery.rootView.onExtract(item)
+        #expect(controller.desktopFrames.isEmpty)
+        tray.rootView.onOpen()
+        let boxed = store.items[1]
+        gallery.rootView.onHover(boxed, true)
+        gallery.rootView.onExtract(boxed)
+        #expect(controller.desktopFrames[boxed.id] != nil)
+        #expect(!tray.rootView.isBrowsing && controller.contentsPanel?.isVisible == false)
+        #expect(controller.boxPreviewPanel?.isVisible != true)
+    }
+
     @Test("Animation preferences persist without changing the default style")
     func animationSettingsPersist() throws {
         let suite = "MagneticAnimationSettings.\(UUID())"
@@ -873,7 +945,8 @@ struct MagneticDesktopTests {
         #expect(panel.contentView === hosting)
         controller.toggleBox()
         // Empty state has no scroll view, but must still swallow wheel events.
-        hosting.rootView = MagneticBoxContents(items: [], historyStore: store, onRetrieve: { _ in }, onHover: { _, _ in }, onClose: {})
+        hosting.rootView = MagneticBoxContents(items: [], historyStore: store, onExtract: { _ in }, onCopy: { _ in },
+            onEdit: { _ in }, onRetrieve: { _ in }, onHover: { _, _ in }, onClose: {})
         hosting.layoutSubtreeIfNeeded()
         hosting.scrollWheel(with: try wheel(-120))
         #expect(sink.received == 0)
@@ -1701,6 +1774,17 @@ struct MagneticDesktopTests {
         let layers = try #require(dock.layer?.sublayers)
         #expect(layers.count == visualCount)
         #expect(layers.allSatisfy { $0.contents != nil && $0.animation(forKey: "dockShrink") != nil })
+        // During a fold the handle should arrive with the leaves, not pop up in front of them.
+        let handle = try #require(controller.foldedPanel?.contentView)
+        let fade = try #require(handle.layer?.animation(forKey: "fanHandoff") as? CAKeyframeAnimation)
+        #expect(fade.values?.first as? Double == 0 && fade.values?.last as? Double == 1)
+        let scales = layers.compactMap { layer -> CGFloat? in
+            let group = layer.animation(forKey: "dockShrink") as? CAAnimationGroup
+            let track = group?.animations?.compactMap { $0 as? CAKeyframeAnimation }.first { $0.keyPath == "transform" }
+            guard let values = track?.values as? [NSValue], !values.isEmpty else { return nil }
+            return values[values.count / 2].caTransform3DValue.m11
+        }
+        #expect(Set(scales).count > 1)
         let presented = try #require(layers.first?.presentation())
         #expect(presented.transform.m11 > 0.02 && presented.transform.m11 < 1)
         #expect(overlay.ignoresMouseEvents && !overlay.canBecomeKey && !overlay.canBecomeMain)
@@ -1716,6 +1800,7 @@ struct MagneticDesktopTests {
         try snapshot(overlay, to: "/private/tmp/PinboardShot-fan-opening.png")
         try await waitUntil { !overlay.isVisible && controller.cardPanels.values.allSatisfy(\.isVisible) }
         #expect(controller.foldedPanel?.isVisible == false)
+        #expect(handle.layer?.animation(forKey: "fanHandoff") == nil)
         #expect(controller.cardPanels.mapValues(\.frame) == originals)
 
         if ProcessInfo.processInfo.environment["PINBOARDSHOT_MAGNETIC_VISUAL_CHECK"] == "1" {
@@ -2388,7 +2473,88 @@ struct MagneticDesktopTests {
         #expect(controller.boxArrivalProgress == 1 && controller.boxPanel?.isVisible == false)
     }
 
-    @Test("Native tray dragging survives history refresh, folding and capture, and leaves footer buttons alone")
+    @Test("The tray tracks a single lens, cancels crossed presses and dispatches each half independently",
+          arguments: [false, true])
+    func nativeTrayHover(reduced: Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MagneticHover-\(UUID())")
+        let suite = "MagneticHoverTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        defaults.set(true, forKey: MagneticDesktopSettings.enabledKey)
+        defaults.set(1, forKey: MagneticDesktopSettings.maximumVisibleKey)
+        let store = HistoryStore(fileManager: MagneticFileManager(root: root), defaults: defaults)
+        for index in 0..<5 { _ = try store.add(syntheticImage(index)) }
+        let controller = MagneticDesktopController(historyStore: store, defaults: defaults,
+            reduceMotion: { reduced }, pointerLocation: { .zero })
+        defer { controller.stop() }
+        controller.refresh()
+        try await waitUntil { controller.boxPanel?.isVisible == true }
+        let panel = try #require(controller.boxPanel)
+        let host = try #require(panel.contentView as? MagneticBoxHostingView)
+        let motion = host.rootView.motion
+        let original = panel.frame
+        func send(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat = 54) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+            panel.sendEvent(event)
+        }
+        func click(_ x: CGFloat, _ y: CGFloat = 54) throws {
+            try send(.leftMouseDown, x, y)
+            try send(.leftMouseUp, x, y)
+        }
+        if !reduced, ProcessInfo.processInfo.environment["PINBOARDSHOT_MAGNETIC_VISUAL_CHECK"] == "1" {
+            for dark in [false, true] {
+                panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for (name, x, y) in [("rest", 24, 115), ("right", 130, 54), ("left", 50, 54)] {
+                    try send(.mouseMoved, CGFloat(x), CGFloat(y))
+                    if name == "left" {
+                        try await Task.sleep(for: .milliseconds(64))
+                        try snapshot(panel, to: "/private/tmp/PinboardShot-box-\(dark ? "dark" : "light")-moving.png")
+                    }
+                    try await Task.sleep(for: .milliseconds(320))
+                    try snapshot(panel, to: "/private/tmp/PinboardShot-box-\(dark ? "dark" : "light")-\(name).png")
+                }
+            }
+            panel.appearance = nil
+        }
+        try send(.mouseMoved, 142)
+        #expect(motion.hoveredSide == .collapse)
+        for x: CGFloat in [89, 90, 88, 91, 48] {
+            try send(.mouseMoved, x)
+            #expect(motion.hoveredSide == (x < 90 ? .browse : .collapse))
+            try await Task.sleep(for: .milliseconds(24))
+        }
+        try send(.mouseMoved, 49, 115)
+        #expect(motion.hoveredSide == nil && motion.focus == .browse)
+        #expect(panel.frame == original && controller.contentsPanel?.isVisible != true)
+        try send(.leftMouseDown, 89)
+        try send(.leftMouseUp, 90)
+        #expect(!MagneticDesktopSettings(defaults: defaults).isCollapsed && controller.contentsPanel?.isVisible != true)
+        try click(49, 64)
+        #expect(host.rootView.isBrowsing && controller.contentsPanel?.isVisible == true)
+        try click(16, 17)
+        #expect(!host.rootView.isBrowsing && controller.contentsPanel?.isVisible != true)
+        let id = try #require(store.items.first?.id)
+        controller.extract(id)
+        try await waitUntil { host.rootView.desktopCount == 1 && controller.desktopPins[id] != nil }
+        try click(129, 115)
+        try await waitUntil { host.rootView.desktopCount == 0 && controller.desktopPins[id] == nil }
+        #expect(!host.rootView.isBrowsing && panel.frame == original)
+        try send(.leftMouseDown, 133)
+        try send(.leftMouseDragged, 103)
+        #expect(host.isDragging && motion.hoveredSide == nil)
+        try send(.leftMouseUp, 133)
+        #expect(!host.isDragging && panel.frame != original && !host.rootView.isBrowsing)
+        #expect(!MagneticDesktopSettings(defaults: defaults).isCollapsed)
+        try click(131, 40)
+        try await waitUntil { controller.foldedPanel?.isVisible == true && !panel.isVisible }
+        #expect(motion.hoveredSide == nil && controller.contentsPanel?.isVisible != true)
+        #expect(MagneticDesktopSettings(defaults: defaults).isCollapsed)
+    }
+
+    @Test("Native tray dragging survives history refresh, folding and capture, including the former footer")
     func nativeTrayDragging() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MagneticNative-\(UUID())")
@@ -2441,10 +2607,12 @@ struct MagneticDesktopTests {
         _ = try store.add(syntheticImage(8))
         try await waitUntil { hosting.rootView.count == 2 && controller.cardPanels[store.items[0].id] != nil }
         #expect(panel.frame == moved)
-        let footer = CGPoint(x: panel.frame.maxX - 18, y: panel.frame.minY + 20)
-        #expect(!hosting.handleMouseEvent(try event(.leftMouseDown, at: footer)))
-        #expect(!hosting.handleMouseEvent(try event(.leftMouseUp, at: footer)))
-        #expect(panel.frame == moved)
+        let bottomRight = CGPoint(x: panel.frame.maxX - 18, y: panel.frame.minY + 20)
+        try send(.leftMouseDown, at: bottomRight)
+        try send(.leftMouseUp, at: bottomRight)
+        try await waitUntil { controller.foldedPanel?.isVisible == true && !panel.isVisible }
+        controller.setCollapsed(false)
+        try await waitUntil { panel.isVisible && panel.frame == moved }
 
         start = CGPoint(x: panel.frame.midX, y: panel.frame.maxY - 20)
         try send(.leftMouseDown, at: start)
@@ -2755,7 +2923,18 @@ struct MagneticDesktopTests {
         #expect(panel.frame.size == (edge.isHorizontal ? CGSize(width: 56, height: 20) : CGSize(width: 20, height: 56)))
         if motionReduced {
             #expect(controller.foldedBubblePanel?.isVisible != true)
+            #expect(controller.tabTransitionPanel == nil && hosting.alphaValue == 1)
         } else {
+            let overlay = try #require(controller.tabTransitionPanel)
+            #expect(overlay.isVisible && overlay.ignoresMouseEvents && !overlay.canBecomeKey)
+            let surface = try #require(overlay.contentView as? MagneticPassiveHostingView<MagneticFoldedView>)
+            let shrink = try #require(surface.rootView.tabTransition)
+            #expect(shrink.frame(at: 0) == docked && shrink.frame(at: 1) == panel.frame)
+            #expect(overlay.frame.contains(docked) && overlay.frame.contains(panel.frame))
+            try await Task.sleep(for: .milliseconds(85))
+            let current = shrink.frame(at: shrink.progress(at: CACurrentMediaTime()))
+            #expect(current.width > panel.frame.width && current.width < docked.width)
+            #expect(current.height > panel.frame.height && current.height < docked.height)
             let bubbles = try #require(controller.foldedBubblePanel)
             #expect(bubbles.isVisible && bubbles.ignoresMouseEvents && screen.contains(bubbles.frame))
             let view = try #require(bubbles.contentView as? MagneticPassiveHostingView<MagneticCapsuleBubbles>)
@@ -2767,9 +2946,19 @@ struct MagneticDesktopTests {
         controller.updateHover(at: pointer)
         #expect(!controller.foldedIsCompact && panel.frame == docked)
         #expect(controller.foldedBubblePanel?.isVisible != true)
+        if !motionReduced {
+            let surface = try #require(controller.tabTransitionPanel?.contentView as? MagneticPassiveHostingView<MagneticFoldedView>)
+            let reverse = try #require(surface.rootView.tabTransition)
+            #expect(reverse.start > 0 && reverse.start < 1 && reverse.end == 0)
+            if edge == .right {
+                try await waitUntil { controller.tabTransitionPanel == nil }
+                #expect(hosting.alphaValue == 1 && panel.isVisible)
+            }
+        }
         pointer = CGPoint(x: -10000, y: -10000)
         controller.updateHover(at: pointer)
         controller.suspendForCapture()
+        #expect(controller.tabTransitionPanel == nil && hosting.alphaValue == 1)
         controller.resumeAfterCapture()
         try await waitUntil { panel.isVisible }
         #expect(panel.frame == docked && controller.foldedDockEdge == edge)

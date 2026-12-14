@@ -24,7 +24,15 @@ mkdir -p \
   .build/app/PinboardShot.app/Contents/MacOS \
   .build/app/PinboardShot.app/Contents/Resources \
   .build/app/PinboardShot.app/Contents/Frameworks
-cp "$bin_path/PinboardShot" .build/app/PinboardShot.app/Contents/MacOS/PinboardShot
+launcher_args=(-fobjc-arc -mmacosx-version-min=11.0 -Werror=unguarded-availability-new)
+for architecture in $architectures; do
+  launcher_args+=(-arch "$architecture")
+done
+# The entry executable must not link SwiftUI, Sparkle, or the macOS 14 application library.
+xcrun clang $launcher_args Sources/PinboardShotLauncher/main.m -framework AppKit \
+  -Wl,-rpath,@executable_path/../Frameworks \
+  -o .build/app/PinboardShot.app/Contents/MacOS/PinboardShot
+cp "$bin_path/libPinboardShotRuntime.dylib" .build/app/PinboardShot.app/Contents/Frameworks/
 cp "$bin_path/PinboardShotBrowserHost" .build/app/PinboardShot.app/Contents/MacOS/PinboardShotBrowserHost
 mkdir -p .build/app/PinboardShot.app/Contents/Resources/ChromeExtension
 cp browser-extension/manifest.json browser-extension/*.js browser-extension/*.html browser-extension/*.css \
@@ -38,7 +46,7 @@ cp Resources/Info.plist .build/app/PinboardShot.app/Contents/Info.plist
 xcrun actool Resources/Assets.xcassets \
   --compile .build/app/PinboardShot.app/Contents/Resources \
   --platform macosx \
-  --minimum-deployment-target 14.0 \
+  --minimum-deployment-target 11.0 \
   --app-icon AppIcon \
   --output-partial-info-plist .build/app/asset-info.plist \
   --output-format human-readable-text \
@@ -51,9 +59,6 @@ fi
 /usr/bin/ditto "$sparkle_framework" .build/app/PinboardShot.app/Contents/Frameworks/Sparkle.framework
 embedded_sparkle=".build/app/PinboardShot.app/Contents/Frameworks/Sparkle.framework"
 sparkle_version="$embedded_sparkle/Versions/B"
-if ! otool -l .build/app/PinboardShot.app/Contents/MacOS/PinboardShot | rg -q -F '@executable_path/../Frameworks'; then
-  install_name_tool -add_rpath '@executable_path/../Frameworks' .build/app/PinboardShot.app/Contents/MacOS/PinboardShot
-fi
 for localization in Resources/*.lproj; do
   cp -R "$localization" .build/app/PinboardShot.app/Contents/Resources/
 done
@@ -83,6 +88,7 @@ sign_sparkle() {
 
 if [[ "$requested_signing_identity" == "-" ]]; then
   sign_sparkle - false false
+  codesign --force --sign - .build/app/PinboardShot.app/Contents/Frameworks/libPinboardShotRuntime.dylib
   codesign --force --sign - .build/app/PinboardShot.app/Contents/MacOS/PinboardShotBrowserHost
   codesign --force --sign - \
     --requirements '=designated => identifier "com.ryanwang.PinboardShot"' \
@@ -105,6 +111,7 @@ else
       app_sign_args+=(--timestamp)
     fi
     if sign_sparkle "$signing_identity" true "$secure_timestamp" && \
+       codesign $app_sign_args .build/app/PinboardShot.app/Contents/Frameworks/libPinboardShotRuntime.dylib && \
        codesign $app_sign_args .build/app/PinboardShot.app/Contents/MacOS/PinboardShotBrowserHost && \
        codesign $app_sign_args .build/app/PinboardShot.app; then
       signed_with_stable_identity=true
@@ -118,6 +125,7 @@ else
     echo "warning: no stable code-signing identity available; falling back to ad-hoc signing" >&2
     echo "warning: screen recording permission may reset after each rebuild" >&2
     sign_sparkle - false false
+    codesign --force --sign - .build/app/PinboardShot.app/Contents/Frameworks/libPinboardShotRuntime.dylib
     codesign --force --sign - .build/app/PinboardShot.app/Contents/MacOS/PinboardShotBrowserHost
     codesign --force --sign - \
       --requirements '=designated => identifier "com.ryanwang.PinboardShot"' \
@@ -132,6 +140,7 @@ codesign --verify --strict .build/app/PinboardShot.app/Contents/MacOS/PinboardSh
 expected_architectures="${(j: :)architectures}"
 actual_architectures="$(lipo -archs .build/app/PinboardShot.app/Contents/MacOS/PinboardShot)"
 host_architectures="$(lipo -archs .build/app/PinboardShot.app/Contents/MacOS/PinboardShotBrowserHost)"
+runtime_architectures="$(lipo -archs .build/app/PinboardShot.app/Contents/Frameworks/libPinboardShotRuntime.dylib)"
 for architecture in $architectures; do
   if [[ " $actual_architectures " != *" $architecture "* ]]; then
     echo "Missing architecture $architecture (expected: $expected_architectures; actual: $actual_architectures)" >&2
@@ -139,6 +148,10 @@ for architecture in $architectures; do
   fi
   if [[ " $host_architectures " != *" $architecture "* ]]; then
     echo "Browser host missing architecture $architecture (actual: $host_architectures)" >&2
+    exit 1
+  fi
+  if [[ " $runtime_architectures " != *" $architecture "* ]]; then
+    echo "Application runtime missing architecture $architecture (actual: $runtime_architectures)" >&2
     exit 1
   fi
 done

@@ -5,7 +5,6 @@ enum TrayPanelMetrics {
     static let fallbackHeight: CGFloat = 628
     static let measurementHeightLimit: CGFloat = 10_000
     static let screenVerticalMargin: CGFloat = 24
-    static let pinboardPreviewHeight: CGFloat = 124
 
     static func height(preferredHeight: CGFloat, availableHeight: CGFloat) -> CGFloat {
         min(
@@ -16,16 +15,15 @@ enum TrayPanelMetrics {
 }
 
 enum OrbitalPalette {
-    static let backgroundTop = Color(red: 0.996, green: 0.998, blue: 1.000)
-    static let backgroundBottom = Color(red: 0.958, green: 0.972, blue: 0.992)
-    static let blue = Color(red: 0.04, green: 0.39, blue: 0.96)
-    static let cyan = Color(red: 0.00, green: 0.62, blue: 0.70)
-    static let green = Color(red: 0.09, green: 0.74, blue: 0.28)
-    static let red = Color(red: 1.00, green: 0.19, blue: 0.12)
-    static let text = Color(red: 0.06, green: 0.08, blue: 0.13)
-    static let secondaryText = Color(red: 0.39, green: 0.43, blue: 0.51)
-    static let nodeFill = Color(red: 0.974, green: 0.982, blue: 0.994)
-    static let nodeEdge = Color(red: 0.73, green: 0.77, blue: 0.84)
+    static let blue = Color(nsColor: .systemIndigo)
+    static let cyan = Color(nsColor: .systemTeal)
+    static let green = Color(nsColor: .systemGreen)
+    static let red = Color(nsColor: .systemRed)
+    static let text = Color.primary
+    static let secondaryText = Color.secondary
+    static let nodeFill = Color.primary.opacity(0.055)
+    static let nodeEdge = Color(nsColor: .tertiaryLabelColor)
+    static let surface = Color(nsColor: .controlBackgroundColor)
 }
 
 private enum TrayPanelTone {
@@ -50,17 +48,27 @@ private enum TrayPanelTone {
     }
 }
 
-private enum TrayPanelIcon {
+extension CaptureAction {
+    var captureSymbol: String {
+        switch self {
+        case .region: "viewfinder"
+        case .delayedRegion: "timer"
+        case .repeatRegion: "repeat"
+        case .filePin: "photo.badge.plus"
+        case .scrollingRegion: "arrow.up.and.down.text.horizontal"
+        case .display: "display"
+        case .window: "macwindow"
+        case .regionAndPin: "pin"
+        case .clipboardPin: "doc.on.clipboard"
+        case .togglePins: "eye"
+        }
+    }
+}
+
+private enum TrayPanelIcon: Equatable {
     case app
-    case captureRegion
-    case captureDelayedRegion
-    case captureRepeatRegion
-    case filePin
-    case captureScrollingRegion
-    case captureDisplay
-    case captureWindow
-    case captureRegionAndPin
-    case clipboardPin
+    case capture(CaptureAction)
+    case browser
     case showPins
     case hidePins
     case restorePinInteraction
@@ -87,16 +95,9 @@ private enum TrayPanelIcon {
 
     var systemName: String {
         switch self {
-        case .app: "viewfinder.rectangular"
-        case .captureRegion: "crop"
-        case .captureDelayedRegion: "timer"
-        case .captureRepeatRegion: "repeat"
-        case .filePin: "photo.badge.plus"
-        case .captureScrollingRegion: "rectangle.stack"
-        case .captureDisplay: "display"
-        case .captureWindow: "macwindow"
-        case .captureRegionAndPin: "pin"
-        case .clipboardPin: "doc.on.clipboard"
+        case .app: "pin.square.fill"
+        case .capture(let action): action.captureSymbol
+        case .browser: "globe"
         case .showPins: "eye"
         case .hidePins: "eye.slash"
         case .restorePinInteraction: "cursorarrow.rays"
@@ -125,8 +126,7 @@ private enum TrayPanelIcon {
 
     var tone: TrayPanelTone {
         switch self {
-        case .app, .captureRegion, .captureDelayedRegion, .captureRepeatRegion, .filePin, .captureScrollingRegion, .captureDisplay, .captureWindow, .captureRegionAndPin,
-             .clipboardPin, .captureAnimation, .pinShadow:
+        case .app, .capture, .browser, .captureAnimation, .pinShadow:
             .primary
         case .showPins, .hidePins, .restorePinInteraction, .magneticDesktop:
             .pin
@@ -193,6 +193,7 @@ struct TrayPanelView: View {
     @AppStorage(MagneticDesktopSettings.maximumVisibleKey)
     private var magneticMaximumVisible = MagneticDesktopSettings.defaultMaximumVisible
     @AppStorage(HistorySettings.enabledDefaultsKey) private var historyEnabled = true
+    @State private var showsCaptureOptions = false
     @State private var isMoreExpanded = false
     @State private var isQuickSettingsExpanded = true
     @State private var preferredContentHeight: CGFloat?
@@ -288,8 +289,9 @@ struct TrayPanelView: View {
 
     private var panelContent: some View {
         VStack(spacing: 7) {
-            if showsOutputQuality { qualityHero }
+            captureOrbit
             pinboardPreview
+            if showsOutputQuality { qualityHero }
             if pinCount > 0 {
                 pinActionsOrbit
             }
@@ -301,27 +303,15 @@ struct TrayPanelView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [OrbitalPalette.blue, Color(red: 0.05, green: 0.31, blue: 0.88)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .shadow(color: OrbitalPalette.blue.opacity(0.20), radius: 10, y: 4)
-
-                Image(systemName: TrayPanelIcon.app.systemName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 34, height: 34)
-            .accessibilityHidden(true)
+            Image(systemName: TrayPanelIcon.app.systemName)
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(OrbitalPalette.blue)
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("PinboardShot")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
                     .foregroundStyle(OrbitalPalette.text)
                     .lineLimit(1)
 
@@ -339,6 +329,16 @@ struct TrayPanelView: View {
 
             Spacer(minLength: 6)
 
+            if pinCount > 0 {
+                Button {
+                    onCommand(.showPreferences(.history))
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 15))
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }.clickCursor().buttonStyle(.plain)
+                    .accessibilityLabel(L10n.text("preferences.history"))
+                    .help(L10n.text("preferences.history"))
+            }
             Button {
                 onCommand(.showPreferences(.general))
             } label: {
@@ -346,15 +346,17 @@ struct TrayPanelView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(OrbitalPalette.secondaryText)
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.70), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(OrbitalPalette.surface.opacity(0.70), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(OrbitalPalette.nodeEdge.opacity(0.35), lineWidth: 0.6)
                     )
             }.clickCursor()
             .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("menu.preferences"))
+            .help(L10n.text("menu.preferences"))
         }
-        .frame(minHeight: 46)
+        .frame(minHeight: 42)
     }
 
     @ViewBuilder
@@ -383,181 +385,121 @@ struct TrayPanelView: View {
     }
 
     private var qualityHero: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "display")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(OrbitalPalette.secondaryText)
-                    .frame(width: 24, height: 24)
-                    .background(OrbitalPalette.nodeEdge.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-
+        VStack(spacing: 7) {
+            HStack {
                 Text(L10n.text("preferences.outputQuality"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(OrbitalPalette.secondaryText)
-
-                Spacer(minLength: 0)
-
+                Spacer()
                 Text(selectedCaptureQuality.title)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(OrbitalPalette.text)
-                    .contentTransition(.numericText())
+                    .foregroundStyle(.secondary)
             }
-
+            .font(.system(size: 12, weight: .medium))
             QualityRulerControl(selection: captureQualityBinding)
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.34), lineWidth: 0.6)
-        )
+        .padding(10)
+        .traySurface()
     }
 
     private var captureOrbit: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
-            TrayCommandTile(
-                title: CaptureAction.region.title,
-                icon: .captureRegion,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.region)) }
-            )
+        VStack(spacing: 6) {
+            Button {
+                onCommand(.capture(.region))
+            } label: {
+                Label(CaptureAction.region.title, systemImage: CaptureAction.region.captureSymbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+                    .background(CaptureLandscape())
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .contentShape(Rectangle())
+            }.clickCursor().buttonStyle(.plain)
 
-            TrayCommandTile(
-                title: CaptureAction.delayedRegion.title,
-                icon: .captureDelayedRegion,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.delayedRegion)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.repeatRegion.title,
-                icon: .captureRepeatRegion,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.repeatRegion)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.filePin.title,
-                icon: .filePin,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.filePin)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.scrollingRegion.title,
-                icon: .captureScrollingRegion,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.scrollingRegion)) }
-            )
-
-            TrayCommandTile(
-                title: L10n.text("browserExtension.title"),
-                icon: .captureScrollingRegion,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.startBrowserCapture) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.regionAndPin.title,
-                icon: .captureRegionAndPin,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.regionAndPin)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.display.title,
-                icon: .captureDisplay,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.display)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.window.title,
-                icon: .captureWindow,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.window)) }
-            )
-
-            TrayCommandTile(
-                title: CaptureAction.clipboardPin.title,
-                icon: .clipboardPin,
-                tone: .primary,
-                style: .large,
-                action: { onCommand(.capture(.clipboardPin)) }
-            )
+            HStack(spacing: 4) {
+                captureButton(.delayedRegion)
+                captureButton(.scrollingRegion)
+                Button {
+                    showsCaptureOptions.toggle()
+                } label: {
+                    Label(L10n.text("menu.moreCapture"), systemImage: showsCaptureOptions ? "chevron.up" : "chevron.down")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .contentShape(Rectangle())
+                }.clickCursor()
+                    .accessibilityValue(L10n.text(showsCaptureOptions ? "common.enabled" : "common.disabled"))
+            }
+            .font(.system(size: 11, weight: .medium))
+            .multilineTextAlignment(.center)
+            .buttonStyle(.plain)
+            .padding(3)
+            .traySurface()
+            if showsCaptureOptions {
+                VStack(spacing: 0) {
+                    captureRow(.window)
+                    captureRow(.display)
+                    captureRow(.repeatRegion)
+                    TrayListRow(title: L10n.text("browserExtension.title"), icon: .browser) {
+                        onCommand(.startBrowserCapture)
+                    }
+                    TrayDivider()
+                    captureRow(.regionAndPin)
+                    captureRow(.clipboardPin)
+                    captureRow(.filePin)
+                    TrayDivider()
+                    TrayListRow(title: L10n.text("feature.tools.title"), icon: .toolbarSettings) {
+                        onCommand(.showCaptureTools)
+                    }
+                }
+                .padding(8)
+                .traySurface()
+            }
         }
-        .padding(0)
-        .padding(4)
-        .frame(height: 188)
-        .background(Color.white.opacity(0.68), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.38), lineWidth: 0.6)
-        )
+    }
+
+    private func captureButton(_ action: CaptureAction) -> some View {
+        Button {
+            onCommand(.capture(action))
+        } label: {
+            Label(action.title, systemImage: action.captureSymbol)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .contentShape(Rectangle())
+        }.clickCursor()
+    }
+
+    private func captureRow(_ action: CaptureAction) -> some View {
+        TrayListRow(title: action.title, icon: .capture(action)) { onCommand(.capture(action)) }
     }
 
     private var pinboardPreview: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.text("tray.pinboard.title"))
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(OrbitalPalette.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                Text(L10n.text("tray.pinboard.subtitle"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(OrbitalPalette.secondaryText)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button {
-                    if pinCount > 0 {
-                        onCommand(.capture(.togglePins))
-                    } else {
-                        onCommand(.showPreferences(.history))
-                    }
-                } label: {
-                    Text(pinCount > 0 ? L10n.text(pinsAreVisible ? "menu.hideAllPins" : "menu.showAllPins") : L10n.text("preferences.history"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(OrbitalPalette.blue)
-                        .lineLimit(1)
-                }.clickCursor()
-                .buttonStyle(.plain)
+        let actionTitle = pinCount > 0
+            ? L10n.text(pinsAreVisible ? "menu.hideAllPins" : "menu.showAllPins")
+            : L10n.text("preferences.history")
+        return Button {
+            if pinCount > 0 {
+                onCommand(.capture(.togglePins))
+            } else {
+                onCommand(.showPreferences(.history))
             }
-            .frame(width: 104, alignment: .leading)
-            .padding(.leading, 15)
-
-            ZStack {
-                Image("TrayPanelPinboardPreview")
-                    .resizable()
-                    .scaledToFill()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "photo.stack")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(OrbitalPalette.blue)
+                    .frame(width: 30, height: 30)
+                    .background(OrbitalPalette.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("tray.pinboard.title")).font(.system(size: 12, weight: .semibold))
+                    Text(L10n.text("tray.pinboard.subtitle"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 2)
+                Text(actionTitle).font(.system(size: 12, weight: .medium)).fixedSize()
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
             }
-            .frame(
-                maxWidth: .infinity,
-                minHeight: TrayPanelMetrics.pinboardPreviewHeight,
-                maxHeight: TrayPanelMetrics.pinboardPreviewHeight
-            )
-            .clipped()
-        }
-        .frame(maxWidth: .infinity, minHeight: TrayPanelMetrics.pinboardPreviewHeight)
-        .background(Color.white.opacity(0.64), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.34), lineWidth: 0.6)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .padding(10)
+            .traySurface()
+            .contentShape(Rectangle())
+        }.clickCursor().buttonStyle(.plain)
     }
 
     private var captureSettingsOrbit: some View {
@@ -680,14 +622,12 @@ struct TrayPanelView: View {
                     title: L10n.text(pinsAreVisible ? "menu.hideAllPins" : "menu.showAllPins"),
                     icon: pinsAreVisible ? .hidePins : .showPins,
                     tone: .pin,
-                    style: .compact,
                     action: { onCommand(.capture(.togglePins)) }
                 )
                 TrayCommandTile(
                     title: L10n.text("menu.restorePinInteraction"),
                     icon: .restorePinInteraction,
                     tone: .pin,
-                    style: .compact,
                     helpText: L10n.text("menu.restorePinInteractionHelp"),
                     action: { onCommand(.restorePinInteraction) }
                 )
@@ -695,7 +635,6 @@ struct TrayPanelView: View {
                     title: L10n.text("menu.closeAllPins"),
                     icon: .closePins,
                     tone: .danger,
-                    style: .compact,
                     role: .destructive,
                     action: { onCommand(.closeAllPins) }
                 )
@@ -709,7 +648,7 @@ struct TrayPanelView: View {
             if showsQuickSettings {
                 TrayListRow(
                     title: L10n.text("menu.quickSettings"), icon: .toolbarSettings,
-                    rowHeight: 38, isExpanded: isQuickSettingsExpanded
+                    rowHeight: 32, isExpanded: isQuickSettingsExpanded
                 ) {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         isQuickSettingsExpanded.toggle()
@@ -729,7 +668,7 @@ struct TrayPanelView: View {
                 }
                 TrayDivider()
             }
-            TrayListRow(title: PreferencesSection.general.title, icon: .generalSettings, rowHeight: 38) {
+            TrayListRow(title: PreferencesSection.general.title, icon: .generalSettings, rowHeight: 32) {
                 onCommand(.showPreferences(.general))
             }
             TrayDivider()
@@ -737,16 +676,12 @@ struct TrayPanelView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
-        .background(Color.white.opacity(0.64), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.32), lineWidth: 0.6)
-        )
+        .traySurface()
     }
 
     private var moreOrbit: some View {
         VStack(spacing: 0) {
-            TrayListRow(title: L10n.text("menu.more"), icon: .detectWatermark, rowHeight: 38, isExpanded: isMoreExpanded) {
+            TrayListRow(title: L10n.text("menu.more"), icon: .detectWatermark, rowHeight: 32, isExpanded: isMoreExpanded) {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     isMoreExpanded.toggle()
                 }
@@ -790,11 +725,7 @@ struct TrayPanelView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.64), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.32), lineWidth: 0.6)
-        )
+        .traySurface()
     }
 
     private var quitOrbit: some View {
@@ -816,7 +747,7 @@ struct TrayPanelView: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 34)
-            .background(Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(OrbitalPalette.surface.opacity(0.62), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(OrbitalPalette.red.opacity(0.10), lineWidth: 0.6)
@@ -840,11 +771,6 @@ struct TrayPanelView: View {
     }
 }
 
-private enum TrayCommandTileStyle {
-    case large
-    case compact
-}
-
 private struct QualityRulerControl: View {
     @Binding var selection: CaptureQuality
 
@@ -855,7 +781,7 @@ private struct QualityRulerControl: View {
                     selection = quality
                 } label: {
                     Text(shortLabel(for: quality))
-                        .font(.system(size: 9.5, weight: quality == selection ? .semibold : .medium, design: .rounded))
+                        .font(.system(size: 11, weight: quality == selection ? .semibold : .medium, design: .rounded))
                         .foregroundStyle(quality == selection ? Color.white : OrbitalPalette.secondaryText)
                         .frame(maxWidth: .infinity)
                         .frame(height: 27)
@@ -867,6 +793,7 @@ private struct QualityRulerControl: View {
                 }.clickCursor()
                 .buttonStyle(.plain)
                 .accessibilityLabel(quality.title)
+                .accessibilityAddTraits(quality == selection ? .isSelected : [])
             }
         }
         .padding(2)
@@ -908,92 +835,36 @@ private struct TrayModuleShell<Content: View>: View {
                 .padding(contentPadding)
         }
         .padding(6)
-        .background(Color.white.opacity(0.66), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(OrbitalPalette.nodeEdge.opacity(0.34), lineWidth: 0.6)
-        )
+        .traySurface()
     }
 }
 
 private struct TrayCommandTile: View {
-    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-
     let title: String
     let icon: TrayPanelIcon
-    var detail: String? = nil
     let tone: TrayPanelTone
-    let style: TrayCommandTileStyle
-    var isEnabled = true
     var role: ButtonRole? = nil
     var helpText: String? = nil
     let action: () -> Void
-
     @State private var isHovering = false
-
-    private var iconSize: CGFloat {
-        switch style {
-        case .large: 24
-        case .compact: 22
-        }
-    }
-
-    private var minHeight: CGFloat {
-        switch style {
-        case .large: 56
-        case .compact: 40
-        }
-    }
 
     var body: some View {
         Button(role: role, action: action) {
-            VStack(spacing: 4) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(tone.color.opacity(isHovering ? 0.12 : 0.07))
-
-                    Image(systemName: icon.systemName)
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: style == .large ? 15 : 13, weight: .semibold))
-                        .foregroundStyle(tone.color)
-                }
-                .frame(width: iconSize, height: iconSize)
-
-                VStack(spacing: 1) {
-                    Text(title)
-                        .font(.system(size: style == .large ? 9.4 : 9.2, weight: .semibold))
-                        .foregroundStyle(OrbitalPalette.text)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(style == .large ? 2 : 1)
-                        .minimumScaleFactor(0.72)
-
-                    if let detail {
-                        Text(detail)
-                            .font(.system(size: 9.2, weight: .medium, design: .rounded))
-                            .foregroundStyle(OrbitalPalette.secondaryText)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                }
+            VStack(spacing: 5) {
+                Image(systemName: icon.systemName)
+                    .font(.system(size: 14, weight: .medium)).foregroundStyle(tone.color)
+                Text(title).font(.system(size: 11, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: minHeight)
-            .padding(.horizontal, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isHovering ? tone.color.opacity(0.07) : Color.white.opacity(0.36))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(tone.color.opacity(isHovering ? 0.70 : 0.22), lineWidth: icon == .captureRegion ? 1.0 : 0.55)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(tone.color.opacity(isHovering ? 0.13 : 0.055), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }.clickCursor()
         .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.46)
-        .accessibilityLabel([title, detail].compactMap { $0 }.joined(separator: " "))
-        .onHover { isHovering = $0 && isEnabled }
-        .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.14), value: isHovering)
+        .accessibilityLabel(title)
+        .help(helpText ?? title)
+        .onHover { isHovering = $0 }
     }
 }
 
@@ -1021,7 +892,7 @@ private struct TrayToggleTile: View {
                     .background((isOn ? OrbitalPalette.blue : OrbitalPalette.nodeEdge).opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 Text(title)
-                    .font(.system(size: 11.3, weight: .medium))
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(OrbitalPalette.text)
                     .lineLimit(1)
 
@@ -1031,6 +902,7 @@ private struct TrayToggleTile: View {
             }
             .frame(height: 30)
             .padding(.horizontal, 4)
+            .background(isHovering ? OrbitalPalette.nodeFill : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }.clickCursor()
         .buttonStyle(.plain)
@@ -1084,7 +956,7 @@ private struct TrayListRow: View {
     let icon: TrayPanelIcon
     var detail: String? = nil
     var isEnabled = true
-    var rowHeight: CGFloat = 22
+    var rowHeight: CGFloat = 29
     var isExpanded: Bool? = nil
     let action: () -> Void
 
@@ -1095,11 +967,11 @@ private struct TrayListRow: View {
     }
 
     private var iconForegroundColor: Color {
-        usesAccentIcon ? OrbitalPalette.cyan : OrbitalPalette.secondaryText
+        usesAccentIcon ? OrbitalPalette.blue : OrbitalPalette.secondaryText
     }
 
     private var iconBackgroundColor: Color {
-        usesAccentIcon ? OrbitalPalette.cyan.opacity(0.075) : OrbitalPalette.nodeEdge.opacity(0.055)
+        usesAccentIcon ? OrbitalPalette.blue.opacity(0.075) : .clear
     }
 
     var body: some View {
@@ -1115,7 +987,8 @@ private struct TrayListRow: View {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(OrbitalPalette.text)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 6)
 
@@ -1132,7 +1005,7 @@ private struct TrayListRow: View {
                     .foregroundStyle(OrbitalPalette.secondaryText.opacity(0.82))
                     .rotationEffect(.degrees(isExpanded == true ? 90 : 0))
             }
-            .frame(height: rowHeight)
+            .frame(minHeight: rowHeight)
             .padding(.horizontal, 4)
             .background(isHovering ? OrbitalPalette.blue.opacity(0.055) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -1190,7 +1063,7 @@ private struct TrayActionCell: View {
             }
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 25)
-            .background(isHovering ? OrbitalPalette.blue.opacity(0.06) : Color.white.opacity(0.34), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(isHovering ? OrbitalPalette.blue.opacity(0.06) : OrbitalPalette.surface.opacity(0.34), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(OrbitalPalette.nodeEdge.opacity(isHovering ? 0.40 : 0.22), lineWidth: 0.55)
@@ -1225,7 +1098,7 @@ private struct TrayNoticeRow: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color.white.opacity(0.76), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(OrbitalPalette.surface.opacity(0.76), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(icon.tone.color.opacity(0.24), lineWidth: 0.6)
@@ -1283,7 +1156,7 @@ private struct TrayUpdateNotice: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.78)
                             .frame(maxWidth: .infinity, minHeight: 27)
-                            .background(OrbitalPalette.green, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(OrbitalPalette.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }.clickCursor()
                     .buttonStyle(.plain)
 
@@ -1294,7 +1167,7 @@ private struct TrayUpdateNotice: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.78)
                             .frame(maxWidth: .infinity, minHeight: 27)
-                            .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(OrbitalPalette.surface.opacity(0.72), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .stroke(OrbitalPalette.nodeEdge.opacity(0.34), lineWidth: 0.6)
@@ -1310,7 +1183,7 @@ private struct TrayUpdateNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             LinearGradient(
-                colors: [OrbitalPalette.green.opacity(0.11), Color.white.opacity(0.80)],
+                colors: [OrbitalPalette.blue.opacity(0.11), OrbitalPalette.surface.opacity(0.80)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             ),
@@ -1343,31 +1216,22 @@ private struct TraySolCraftedBadge: View {
     }
 }
 
+private extension View {
+    func traySurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return background(OrbitalPalette.surface, in: shape)
+            .overlay { shape.strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7).allowsHitTesting(false) }
+    }
+}
+
 struct TrayPanelBackdrop: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [OrbitalPalette.backgroundTop, OrbitalPalette.backgroundBottom],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            )
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(nsColor: .windowBackgroundColor))
             .overlay {
-                Image("TrayPanelBackdropTexture")
-                    .resizable()
-                    .scaledToFill()
-                    .opacity(0.22)
-                    .blendMode(.multiply)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.13), lineWidth: 0.8)
             }
-            .overlay(Color.white.opacity(0.70))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(OrbitalPalette.nodeEdge.opacity(0.42), lineWidth: 0.55)
-            )
-            .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .ignoresSafeArea()
     }
 }

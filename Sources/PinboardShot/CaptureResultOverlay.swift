@@ -12,14 +12,14 @@ enum QuickCaptureOverlaySettings {
 
 @MainActor
 enum ImageFileExporter {
-    static func save(_ image: NSImage, suggestedName: String? = nil) throws -> Bool {
+    static func save(_ image: NSImage, suggestedName: String? = nil, pngData: Data? = nil) throws -> Bool {
         let panel = NSSavePanel()
         panel.allowedContentTypes = PinImageSaveFormat.allowedContentTypes
         panel.allowsOtherFileTypes = false
         panel.nameFieldStringValue = suggestedName ?? defaultFilename()
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         let format = PinImageSaveFormat.format(for: url)
-        try format.write(image, to: url)
+        try format.write(image, to: url, pngData: pngData)
         return true
     }
 
@@ -106,59 +106,105 @@ private struct QuickCaptureOverlayView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            DraggableCaptureImage(image: image)
-                .frame(width: 116, height: 82)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(.white.opacity(0.18), lineWidth: 1)
-                }
+            photoPrint
                 .help(L10n.text("quickOverlay.dragHelp"))
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(L10n.text("quickOverlay.title"))
-                        .font(.headline)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer()
                     if let tools = actions.tools {
-                        Button(action: tools) { Image(systemName: "ellipsis.circle") }.clickCursor()
+                        Button(action: tools) {
+                            Image(systemName: "ellipsis").frame(width: 26, height: 22).contentShape(Rectangle())
+                        }
+                            .clickCursor()
                             .buttonStyle(.plain)
+                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                             .help(L10n.text("feature.tools.title"))
                             .accessibilityLabel(L10n.text("feature.tools.title"))
                     }
                     Button(action: actions.dismiss) {
                         Image(systemName: "xmark")
-                    }.clickCursor()
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                            .frame(width: 22, height: 22)
+                            .background(Color.primary.opacity(0.055), in: Circle())
+                    }
+                    .clickCursor()
                     .buttonStyle(.plain)
                     .help(L10n.text("common.close"))
+                    .accessibilityLabel(L10n.text("common.close"))
                 }
 
-                HStack(spacing: 7) {
+                HStack(spacing: 0) {
                     overlayButton("doc.on.doc", "pin.copy", action: actions.copy)
                     overlayButton("square.and.arrow.down", "pin.save", action: actions.save)
                     overlayButton("pencil.tip.crop.circle", "quickOverlay.annotate", action: actions.annotate)
                     if let recognizeQR = actions.recognizeQR {
                         overlayButton("qrcode.viewfinder", "feature.qr.title", action: recognizeQR)
                     }
-                    overlayButton("pin", "annotation.pin", action: actions.pin)
+                    Spacer(minLength: 2)
+                    overlayButton("pin", "annotation.pin", action: actions.pin, isPrimary: true)
                 }
+                .padding(3)
+                .background(Color.primary.opacity(0.045), in: Capsule())
+                .overlay { Capsule().strokeBorder(Color.primary.opacity(0.045), lineWidth: 0.5).allowsHitTesting(false) }
             }
         }
         .padding(12)
         .frame(width: 360, height: 112)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .stroke(Color.primary.opacity(0.095), lineWidth: 0.8)
         }
     }
 
-    private func overlayButton(_ symbol: String, _ titleKey: String, action: @escaping () -> Void) -> some View {
+    private var photoPrint: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(0.09), radius: 4, x: 0, y: 2)
+                .rotationEffect(.degrees(-2))
+                .padding(.horizontal, 3)
+            DraggableCaptureImage(image: image)
+                .frame(width: 104, height: 70)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .padding(5)
+                .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
+                }
+        }
+        .frame(width: 116, height: 82)
+    }
+
+    private func overlayButton(
+        _ symbol: String,
+        _ titleKey: String,
+        action: @escaping () -> Void,
+        isPrimary: Bool = false
+    ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(width: 30, height: 26)
-        }.clickCursor()
-        .buttonStyle(.bordered)
+                .font(.system(size: 12, weight: isPrimary ? .semibold : .medium))
+                .foregroundStyle(isPrimary ? OrbitalPalette.blue : Color.primary)
+                .frame(width: 36, height: 30)
+                .contentShape(Rectangle())
+                .background {
+                    if isPrimary {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(OrbitalPalette.blue.opacity(0.11))
+                    }
+                }
+        }
+        .clickCursor()
+        .buttonStyle(.plain)
         .help(L10n.text(titleKey))
         .accessibilityLabel(L10n.text(titleKey))
     }
@@ -169,6 +215,9 @@ private struct DraggableCaptureImage: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CaptureDragImageView {
         let view = CaptureDragImageView()
+        // Let the fixed thumbnail fit the entire capture even when its intrinsic size is much larger.
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         view.imageScaling = .scaleProportionallyUpOrDown
         view.image = image
         view.imageAlignment = .alignCenter

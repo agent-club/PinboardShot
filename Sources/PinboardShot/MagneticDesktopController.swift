@@ -46,13 +46,21 @@ final class MagneticDesktopController {
     private let foldedIdleTimeout: TimeInterval
     private var lastFoldedInteraction: TimeInterval?
     private var foldedIdleTask: Task<Void, Never>?
+    private(set) var tabTransitionPanel: NSPanel?
+    private var tabTransitionTask: Task<Void, Never>?
     private var foldedDragStart: (point: CGPoint, anchor: CGPoint, detached: Bool)?
     private var boxTask: Task<Void, Never>?
     private var boxGeneration = 0
     private var subscriptions: [AnyCancellable] = []
     private var refreshTask: Task<Void, Never>?
     private var hoverTask: Task<Void, Never>?
-    private var hoveredID: UUID?
+    private var hoveredID: UUID? {
+        didSet {
+            guard oldValue != hoveredID else { return }
+            if let oldValue { cardMotions[oldValue]?.isHovered = false }
+            if let hoveredID { cardMotions[hoveredID]?.isHovered = true }
+        }
+    }
     private var boxHoverTask: Task<Void, Never>?
     private var boxHoveredID: UUID?
     private(set) var boxPreviewPanel: NSPanel?
@@ -401,6 +409,7 @@ final class MagneticDesktopController {
     }
 
     private func hidePanels() {
+        finishTabTransition()
         clearFanAnimation()
         hideFoldedBubbles()
         (boxPanel?.contentView as? MagneticBoxHostingView)?.cancelDrag()
@@ -417,7 +426,8 @@ final class MagneticDesktopController {
     func setCollapsed(_ collapsed: Bool) {
         guard settings.isCollapsed != collapsed else { return }
         if !collapsed {
-            setFoldedCompact(false)
+            setFoldedCompact(false, animated: false)
+            finishTabTransition()
             foldedIdleTask?.cancel()
             foldedIdleTask = nil
             lastFoldedInteraction = nil
@@ -530,20 +540,71 @@ final class MagneticDesktopController {
         recordFoldedInteraction()
     }
 
-    private func setFoldedCompact(_ compact: Bool) {
+    private func setFoldedCompact(_ compact: Bool, animated: Bool = true) {
         guard foldedIsCompact != compact, !foldedIsDetached else { return }
-        let center = foldedPanel?.frame.midpoint
+        let previous = foldedPanel?.frame
         foldedIsCompact = compact
-        withAnimation(foldedAnimation(response: 0.3, damping: 0.85)) {
+        guard let frame = visibleFrame, let panel = foldedPanel, let previous else {
             foldedMotion.compactProgress = compact ? 1 : 0
+            return
         }
-        guard let frame = visibleFrame, let panel = foldedPanel, let center else { return }
         let size = resolvedFoldedFrame(in: frame).size
-        foldedPreferredOrigin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+        foldedPreferredOrigin = CGPoint(x: previous.midX - size.width / 2, y: previous.midY - size.height / 2)
         let pose = resolvedFoldedFrame(in: frame)
         foldedPreferredOrigin = pose.origin
+        if animated, !motionReduced, !suspended, settings.isEnabled, panel.isVisible,
+           let host = panel.contentView as? MagneticFoldedHostingView {
+            animateTab(from: previous, to: pose, host: host, panel: panel)
+        } else {
+            finishTabTransition()
+        }
+        foldedMotion.compactProgress = compact ? 1 : 0
         panel.setFrame(pose, display: true)
         updateFoldedBubbles()
+    }
+
+    // The live panel adopts its final hit area immediately. Only the click-through
+    // drawing surface spans both frames, so shrinking never clips the outgoing tab.
+    private func animateTab(from previous: CGRect, to destination: CGRect,
+                            host: MagneticFoldedHostingView, panel: NSPanel) {
+        let overlay = tabTransitionPanel ?? makePanel(frame: previous.union(destination))
+        let prior = (overlay.contentView as? MagneticPassiveHostingView<MagneticFoldedView>)?.rootView.tabTransition
+        let start = prior?.progress(at: CACurrentMediaTime()) ?? foldedMotion.compactProgress
+        let end: CGFloat = foldedIsCompact ? 1 : 0
+        let duration = settings.animationStyle == .simple ? 0.14 : (foldedIsCompact ? 0.30 : 0.24)
+        let transition = MagneticTabTransition(expandedFrame: foldedIsCompact ? previous : destination,
+                                              compactFrame: foldedIsCompact ? destination : previous,
+                                              start: start, end: end, duration: max(0.08, duration * abs(end - start)))
+        tabTransitionTask?.cancel()
+        tabTransitionPanel = overlay
+        overlay.level = panel.level
+        overlay.hasShadow = false
+        overlay.ignoresMouseEvents = true
+        let visual = MagneticFoldedView(count: host.rootView.count, motion: foldedMotion,
+                                        onExpand: {}, tabTransition: transition)
+        let drawing = MagneticPassiveHostingView(rootView: visual)
+        drawing.sizingOptions = []
+        overlay.contentView = drawing
+        overlay.setFrame(transition.viewport, display: true)
+        overlay.order(.above, relativeTo: panel.windowNumber)
+        panel.hasShadow = false
+        host.alphaValue = 0
+        tabTransitionTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(transition.duration)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.finishTabTransition()
+        }
+    }
+
+    private func finishTabTransition() {
+        guard let overlay = tabTransitionPanel else { return }
+        tabTransitionTask?.cancel()
+        tabTransitionTask = nil
+        foldedPanel?.contentView?.alphaValue = 1
+        foldedPanel?.hasShadow = true
+        overlay.orderOut(nil)
+        overlay.contentView = nil
+        tabTransitionPanel = nil
     }
 
     private func hideFoldedBubbles() {
@@ -578,6 +639,7 @@ final class MagneticDesktopController {
 
     private func reconcileFolded(frame: CGRect, generation: Int) async {
         guard !Task.isCancelled, generation == refreshGeneration, !suspended else { return }
+        finishTabTransition()
         // Release cached rail content removed by history retention or deletion even while folded.
         let retained = Set(queue.recentIDs)
         for id in cardPanels.keys.filter({ !retained.contains($0) }) {
@@ -650,6 +712,8 @@ final class MagneticDesktopController {
         dockMotionView = nil
         fanMotion.leaves = []
         fanPanels.removeAll()
+        foldedPanel?.contentView?.layer?.removeAnimation(forKey: "fanHandoff")
+        foldedPanel?.hasShadow = true
         foldedPanel?.alphaValue = 1
     }
 
@@ -657,9 +721,8 @@ final class MagneticDesktopController {
         guard !panels.isEmpty, !motionReduced else { clearFanAnimation(); return }
         let simple = settings.animationStyle == .simple
         let continuing = fanAnimationPanel?.isVisible == true
-        let start = continuing ? fanAnimationProgress : (opening ? CGFloat(0) : CGFloat(1))
         let end: CGFloat = opening ? 1 : 0
-        let reusingLeaves = continuing && dockMotionView != nil && panels.count == fanPanels.count
+        let reusingLeaves = continuing && panels.count == fanPanels.count
             && zip(panels, fanPanels).allSatisfy { $0.0 === $0.1 }
         let leaves = reusingLeaves ? fanMotion.leaves : panels.enumerated().compactMap { index, panel -> MagneticFanLeaf? in
             guard let view = panel.contentView else { return nil }
@@ -670,19 +733,18 @@ final class MagneticDesktopController {
             return MagneticFanLeaf(id: index, image: NSImage(cgImage: image, size: panel.frame.size), frame: panel.frame)
         }
         guard !leaves.isEmpty else { clearFanAnimation(); return }
+        let start = continuing ? fanAnimationProgress : (opening ? CGFloat(0) : CGFloat(1))
         fanMotion.leaves = leaves
         fanMotion.progress = start
         fanPanels = panels
         let folded = resolvedFoldedFrame(in: screen)
         let pivot: CGPoint
-        if foldedIsDetached { pivot = folded.midpoint }
-        else {
-            switch foldedDockEdge {
-            case .right: pivot = CGPoint(x: folded.maxX - 7, y: folded.minY + folded.height * 25 / 144)
-            case .left: pivot = CGPoint(x: folded.minX + 7, y: folded.minY + folded.height * 25 / 144)
-            case .top: pivot = CGPoint(x: folded.maxX - folded.width * 25 / 144, y: folded.maxY - 7)
-            case .bottom: pivot = CGPoint(x: folded.minX + folded.width * 25 / 144, y: folded.minY + 7)
-            }
+        if foldedIsDetached {
+            pivot = folded.midpoint
+        } else if foldedDockEdge.isHorizontal {
+            pivot = CGPoint(x: folded.minX + MagneticFoldedView.markInset, y: folded.midY)
+        } else {
+            pivot = CGPoint(x: folded.midX, y: folded.maxY - MagneticFoldedView.markInset)
         }
         let overlay = fanAnimationPanel ?? makePanel(frame: screen)
         fanAnimationPanel = overlay
@@ -690,15 +752,22 @@ final class MagneticDesktopController {
         overlay.hasShadow = false
         // Only the visual leaves move. They must never take clicks or activate another app's keyboard focus.
         overlay.ignoresMouseEvents = true
-        let baseDuration = settings.animationStyle == .full ? 0.32 : 0.56
-        let duration = simple ? 0.16 : max(settings.animationStyle == .full ? 0.12 : 0.16,
-                                         baseDuration * Double(abs(end - start)))
-        if settings.animationStyle == .full {
+        let full = settings.animationStyle == .full
+        let baseDuration = full ? (opening ? 0.38 : 0.32) : (simple ? 0.16 : 0.56)
+        let duration = max(0.08, baseDuration * Double(abs(end - start)))
+        foldedPanel?.hasShadow = false
+        if full {
             let dock = MagneticDockMotionView(leaves: leaves, screen: screen, pivot: pivot,
                                              start: start, end: end, duration: duration)
             dockMotionView = dock
             overlay.contentView = dock
+            foldedPanel?.alphaValue = 1
+            if let view = foldedPanel?.contentView {
+                view.wantsLayer = true
+                if let layer = view.layer { dock.animateHandle(layer) }
+            }
         } else {
+            foldedPanel?.contentView?.layer?.removeAnimation(forKey: "fanHandoff")
             dockMotionView = nil
             overlay.contentView = MagneticPassiveHostingView(rootView:
                 MagneticFanMotionView(motion: fanMotion, screenFrame: screen, pivot: pivot,
@@ -718,14 +787,15 @@ final class MagneticDesktopController {
             fanMotion.progress = end
             return
         }
-        let steps = max(1, Int(duration * 60))
-        for step in 0...steps {
+        let startedAt = CACurrentMediaTime()
+        while true {
             guard !Task.isCancelled, generation == refreshGeneration, !suspended else { return }
-            fanMotion.progress = start + (end - start) * CGFloat(step) / CGFloat(steps)
-            foldedPanel?.alphaValue = 1 - min(1, Double(fanMotion.progress) * 4)
-            if step < steps {
-                do { try await Task.sleep(for: .seconds(duration / Double(steps))) } catch { return }
-            }
+            let elapsed = min(1, (CACurrentMediaTime() - startedAt) / duration)
+            fanMotion.progress = start + (end - start) * elapsed
+            let t = min(1, fanMotion.progress / (simple ? 1 : 0.42))
+            foldedPanel?.alphaValue = 1 - t * t * (3 - 2 * t)
+            if elapsed >= 1 { break }
+            do { try await Task.sleep(for: .seconds(1.0 / 60)) } catch { return }
         }
     }
 
@@ -945,7 +1015,8 @@ final class MagneticDesktopController {
                 onReturnAll: { [weak self] in self?.returnAllToEdge() },
                 onOpen: { [weak self] in self?.toggleBox() },
                 onCollapse: { [weak self] in self?.setCollapsed(true) },
-                motionReduced: motionReduced, decorativeEffects: decorativeEffects, animationStyle: settings.animationStyle)
+                isBrowsing: contentsPanel?.isVisible == true, motionReduced: motionReduced,
+                decorativeEffects: decorativeEffects, animationStyle: settings.animationStyle)
             if let hosting = box.contentView as? MagneticBoxHostingView {
                 // A history refresh during a drag must retain its original press coordinates.
                 hosting.rootView = content
@@ -1066,6 +1137,7 @@ final class MagneticDesktopController {
         let preview: NSPanel
         if entered {
             guard var content = (card.contentView as? MagneticCardHostingView)?.rootView else { return }
+            content.isPreview = true
             content.fanAngle = 0
             preview = hoverPanel ?? makePanel(frame: collapsed)
             hoverPanel = preview
@@ -1490,6 +1562,7 @@ final class MagneticDesktopController {
     private func dragFolded(to point: CGPoint, ended: Bool) {
         guard let currentScreen = visibleFrame, let panel = foldedPanel, panel.isVisible,
               let start = foldedDragStart, settings.isEnabled, settings.isCollapsed, !suspended else { return }
+        finishTabTransition()
         // Keep the current screen through gaps and menu/Dock areas, switching once the pointer enters another display.
         let frame = currentScreen.contains(point) ? currentScreen
             : screenFrames().first(where: { $0.contains(point) }) ?? currentScreen
@@ -1591,6 +1664,7 @@ final class MagneticDesktopController {
         collectionPage = min(collectionPage, max(0, (collectionItems.count - 1) / 20))
         updateBoxContents()
         panel.orderFrontRegardless()
+        (boxPanel?.contentView as? MagneticBoxHostingView)?.rootView.isBrowsing = true
         updateHover(at: pointerLocation())
     }
 
@@ -1603,6 +1677,9 @@ final class MagneticDesktopController {
     func closeBox() {
         clearBoxHover()
         contentsPanel?.orderOut(nil)
+        if let host = boxPanel?.contentView as? MagneticBoxHostingView, host.rootView.isBrowsing {
+            host.rootView.isBrowsing = false
+        }
     }
 
     private func clearBoxHover() {
@@ -1624,6 +1701,8 @@ final class MagneticDesktopController {
         boxHoveredID = item.id
         recordInteraction()
         boxHoverTask = Task { @MainActor [weak self] in
+            // A quick pass over the grid should not decode and flash every crossed image.
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard let self, let image = await self.historyStore.thumbnail(for: item, maxPixelSize: 900),
                   !Task.isCancelled, self.boxHoveredID == item.id,
                   self.contentsPanel?.isVisible == true, !self.suspended,
@@ -1659,6 +1738,14 @@ final class MagneticDesktopController {
         if let boxHoveredID, !collectionPageItems.contains(where: { $0.id == boxHoveredID }) { clearBoxHover() }
         let content = MagneticBoxContents(
             items: items, historyStore: historyStore,
+            onExtract: { [weak self] item in
+                guard let self, self.contentsPanel?.isVisible == true,
+                      self.collectionPageItems.contains(where: { $0.id == item.id }) else { return }
+                // The grid includes every fan group, even those that are not currently visible.
+                self.extract(item.id, from: self.fanIDs.contains(item.id) ? .rail : .box)
+            },
+            onCopy: { [weak self] item in self?.onCopy?(item) },
+            onEdit: { [weak self] item in self?.edit(item.id) },
             onRetrieve: { [weak self] item in self?.locateInFan(item.id) },
             onHover: { [weak self] item, entered in self?.setBoxHover(item, entered: entered) },
             onClose: { [weak self] in self?.closeBox() },
